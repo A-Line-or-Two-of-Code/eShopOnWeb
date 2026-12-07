@@ -8,14 +8,16 @@
 # RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
 # the same one PublicApi uses, and creates no sample accounts, so pass the private administrator settings).
 # Generate the key once and use the same value for both apps. Paste the administrator password from a
-# password manager; the prompt does not show it. The docker run line sets the password in docker's
-# environment under the name the app reads, and `-e Identity__Administrator__Password` passes only that
-# name, so the value never appears in the docker command's arguments:
+# password manager; the prompt does not show it. The docker run line sets the signing key and the
+# password in docker's environment under the names the app reads, and `-e Authentication__JwtSigningKey`
+# and `-e Identity__Administrator__Password` pass only those names, so neither value ever appears in the
+# docker command's arguments:
 #  export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
 #  export ESHOP_ADMIN_EMAIL="you@example.com"
 #  read -rs -p "Administrator password: " ESHOP_ADMIN_PASSWORD && export ESHOP_ADMIN_PASSWORD
-#  Identity__Administrator__Password="$ESHOP_ADMIN_PASSWORD" docker run --name eshopweb --rm -it -p 5106:8080 \
-#    -e Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" -e Identity__Administrator__Email="$ESHOP_ADMIN_EMAIL" \
+#  Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" Identity__Administrator__Password="$ESHOP_ADMIN_PASSWORD" \
+#    docker run --name eshopweb --rm -it -p 5106:8080 \
+#    -e Authentication__JwtSigningKey -e Identity__Administrator__Email="$ESHOP_ADMIN_EMAIL" \
 #    -e Identity__Administrator__Password web
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /app

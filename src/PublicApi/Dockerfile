@@ -4,9 +4,12 @@
 # docker build --pull -t publicapi -f src/PublicApi/Dockerfile .
 #
 # RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
-# the same one Web uses). Generate the key once and use the same value for both apps:
+# the same one Web uses). Generate the key once and use the same value for both apps. The docker run line
+# sets the key in docker's environment under the name the app reads, and `-e Authentication__JwtSigningKey`
+# passes only that name, so the key never appears in the docker command's arguments:
 #  export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
-#  docker run --name eshoppublicapi --rm -it -p 5200:8080 -e Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" publicapi
+#  Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" docker run --name eshoppublicapi --rm -it -p 5200:8080 \
+#    -e Authentication__JwtSigningKey publicapi
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
