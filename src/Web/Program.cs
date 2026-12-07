@@ -37,6 +37,12 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
            .AddDefaultUI()
            .AddEntityFrameworkStores<AppIdentityDbContext>()
                            .AddDefaultTokenProviders();
+// Registered after AddIdentity, which only adds its default user validator when none is registered yet.
+builder.Services.AddScoped<IUserValidator<ApplicationUser>>(
+    _ => new SampleUserNameValidator(builder.Environment.EnvironmentName));
+var administrator = AdministratorProvisioning.Resolve(
+    builder.Configuration[AdministratorProvisioning.EmailKey],
+    builder.Configuration[AdministratorProvisioning.PasswordKey]);
 
 builder.Services.AddSingleton(new JwtSigningKey(JwtSigningKey.Resolve(
     builder.Configuration[JwtSigningKey.ConfigurationKey], builder.Environment.EnvironmentName)));
@@ -110,15 +116,25 @@ using (var scope = app.Services.CreateScope())
     {
         var catalogContext = scopedProvider.GetRequiredService<CatalogContext>();
         await CatalogContextSeed.SeedAsync(catalogContext, app.Logger);
-
-        var userManager = scopedProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var roleManager = scopedProvider.GetRequiredService<RoleManager<IdentityRole>>();
-        var identityContext = scopedProvider.GetRequiredService<AppIdentityDbContext>();
-        await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager);
     }
     catch (Exception ex)
     {
         app.Logger.LogError(ex, "An error occurred seeding the DB.");
+    }
+
+    // Outside Development a failed identity seed stops startup: otherwise the host could serve sign-in
+    // while a stored sample account still accepts the published password.
+    try
+    {
+        var userManager = scopedProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var roleManager = scopedProvider.GetRequiredService<RoleManager<IdentityRole>>();
+        var identityContext = scopedProvider.GetRequiredService<AppIdentityDbContext>();
+        await AppIdentityDbContextSeed.SeedAsync(
+            identityContext, userManager, roleManager, app.Environment.EnvironmentName, administrator);
+    }
+    catch (Exception ex) when (SampleSecrets.AreAllowedIn(app.Environment.EnvironmentName))
+    {
+        app.Logger.LogError(ex, "An error occurred seeding the identity DB.");
     }
 }
 
