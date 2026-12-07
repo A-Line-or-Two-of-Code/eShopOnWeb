@@ -54,9 +54,9 @@ public class StoredOrderUpgradeCheck
             reloadedByOrderId[recordedOrder.OrderId] = order is null ? null : ToReloadedOrder(order);
         }
 
-        // The buyer read gets its own context: the by-id read already tracks every order and its
-        // lines, and EF Core would attach those to the buyer query's orders even if that query
-        // stopped loading them, the way a fresh My Orders request would.
+        // The buyer read gets its own context, as a My Orders request does. The by-id context
+        // already tracks every order and its lines, and EF Core would attach those to the buyer
+        // query's orders, so lines the buyer query failed to load would still appear.
         using var buyerReadContext = new CatalogContext(options);
         var buyerOrderRepository = new EfRepository<Order>(buyerReadContext);
 
