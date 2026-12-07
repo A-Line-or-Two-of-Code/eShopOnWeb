@@ -2,6 +2,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.eShopWeb.ApplicationCore.Specifications;
 
 namespace Microsoft.eShopWeb.IntegrationTests.UpgradeChecks;
 
@@ -35,6 +36,67 @@ public static class StoredOrderComparison
         }
 
         return mismatches;
+    }
+
+    /// <summary>
+    /// Compares the orders each buyer's query returned with the orders the writer recorded for
+    /// that buyer. Each mismatch names the buyer read path and the buyer.
+    /// </summary>
+    public static IReadOnlyList<string> FindBuyerPathMismatches(
+        IReadOnlyList<RecordedOrder> recorded,
+        IReadOnlyDictionary<string, IReadOnlyList<ReloadedOrder>> reloadedByBuyerId)
+    {
+        const string buyerPath = nameof(CustomerOrdersWithItemsSpecification);
+        if (recorded.Count == 0)
+        {
+            return LabelReadPath(buyerPath, FindMismatches(recorded, new Dictionary<int, ReloadedOrder?>()));
+        }
+
+        var mismatches = new List<string>();
+        foreach (var buyerOrders in recorded.GroupBy(order => order.BuyerId))
+        {
+            var buyerId = buyerOrders.Key;
+            var returned = reloadedByBuyerId.TryGetValue(buyerId, out var orders) ? orders : new List<ReloadedOrder>();
+            mismatches.AddRange(LabelReadPath($"{buyerPath}, buyer {buyerId}", CompareBuyerOrders(buyerOrders.ToList(), returned).ToList()));
+        }
+
+        return mismatches;
+    }
+
+    /// <summary>Prefixes each mismatch with the read path that found it, so a failure says which query broke.</summary>
+    public static IReadOnlyList<string> LabelReadPath(string readPath, IReadOnlyList<string> mismatches) =>
+        mismatches.Select(mismatch => $"{readPath}: {mismatch}").ToList();
+
+    private static IEnumerable<string> CompareBuyerOrders(
+        IReadOnlyList<RecordedOrder> recordedForBuyer,
+        IReadOnlyList<ReloadedOrder> returned)
+    {
+        var recordedIds = recordedForBuyer.Select(order => order.OrderId).ToHashSet();
+        var returnedById = returned.GroupBy(order => order.OrderId).ToList();
+
+        // FindMismatches walks only the recorded orders, so an order the query should not have
+        // returned, or returned twice, is reported here.
+        foreach (var copies in returnedById)
+        {
+            if (!recordedIds.Contains(copies.Key))
+            {
+                yield return $"Order {copies.Key}: returned but not recorded for this buyer.";
+            }
+            var count = copies.Count();
+            if (count > 1)
+            {
+                yield return $"Order {copies.Key}: returned {count} times.";
+            }
+        }
+
+        // One copy per order id keeps the lookup buildable when an order came back twice.
+        var firstCopyById = returnedById
+            .Where(copies => recordedIds.Contains(copies.Key))
+            .ToDictionary(copies => copies.Key, copies => (ReloadedOrder?)copies.First());
+        foreach (var mismatch in FindMismatches(recordedForBuyer, firstCopyById))
+        {
+            yield return mismatch;
+        }
     }
 
     private static IEnumerable<string> CompareOrder(RecordedOrder recordedOrder, ReloadedOrder reloadedOrder)
