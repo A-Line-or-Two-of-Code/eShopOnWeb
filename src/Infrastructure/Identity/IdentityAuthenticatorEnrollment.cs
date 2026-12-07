@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Microsoft.eShopWeb.Infrastructure.Identity;
 
@@ -39,6 +40,8 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
 
         var wasTwoFactorEnabled = user.TwoFactorEnabled;
         var previousSecurityStamp = user.SecurityStamp;
+        // The user store replaces the concurrency stamp before it saves, so it is restored too.
+        var previousConcurrencyStamp = user.ConcurrencyStamp;
         // The stamp is an opaque value that Identity only compares for equality.
         user.TwoFactorEnabled = true;
         user.SecurityStamp = Convert.ToHexString(RandomNumberGenerator.GetBytes(SecurityStampByteLength));
@@ -51,12 +54,13 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
         finally
         {
             // Runs on a failed result and on an exception alike, so no later save in this request can
-            // store the staged flag, stamp or codes.
+            // store the staged flag, stamp, concurrency stamp or codes.
             if (recoveryCodes == null)
             {
                 user.TwoFactorEnabled = wasTwoFactorEnabled;
                 user.SecurityStamp = previousSecurityStamp;
-                DiscardPendingTokenChanges(user.Id);
+                user.ConcurrencyStamp = previousConcurrencyStamp;
+                DiscardPendingChanges(user);
             }
         }
 
@@ -65,25 +69,27 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
             : new AuthenticatorEnrollmentResult.Enabled(recoveryCodes.ToArray());
     }
 
-    // A failed save leaves the staged recovery-code token tracked by the context, so the next save
-    // through the same context would write it. Put every pending token change for the user back.
-    private void DiscardPendingTokenChanges(string userId)
+    // A failed save leaves the account row and the staged recovery-code token tracked as changed, so
+    // the next save through the same context would write them. Put every pending change back.
+    private void DiscardPendingChanges(ApplicationUser user)
     {
-        var pendingTokens = _context.ChangeTracker.Entries<IdentityUserToken<string>>()
-            .Where(entry => entry.Entity.UserId == userId
-                && entry.State is EntityState.Added or EntityState.Modified)
+        var pendingEntries = _context.ChangeTracker.Entries<IdentityUserToken<string>>()
+            .Where(entry => entry.Entity.UserId == user.Id)
+            .Cast<EntityEntry>()
+            .Append(_context.Entry(user))
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified)
             .ToList();
 
-        foreach (var token in pendingTokens)
+        foreach (var entry in pendingEntries)
         {
-            if (token.State == EntityState.Added)
+            if (entry.State == EntityState.Added)
             {
-                token.State = EntityState.Detached;
+                entry.State = EntityState.Detached;
             }
             else
             {
-                token.CurrentValues.SetValues(token.OriginalValues);
-                token.State = EntityState.Unchanged;
+                entry.CurrentValues.SetValues(entry.OriginalValues);
+                entry.State = EntityState.Unchanged;
             }
         }
     }

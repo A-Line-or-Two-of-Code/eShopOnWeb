@@ -123,6 +123,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     {
         await SeedUserAsync();
         var stampBefore = await ReadSecurityStampAsync();
+        var concurrencyStampBefore = await ReadConcurrencyStampAsync();
 
         using var context = CreateContext(new ThrowOnceOnRecoveryCodeSaveInterceptor());
         using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
@@ -133,15 +134,40 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
 
         Assert.False(user.TwoFactorEnabled);
         Assert.Equal(stampBefore, user.SecurityStamp);
+        Assert.Equal(concurrencyStampBefore, user.ConcurrencyStamp);
         // Any later save through the same context in this request must store nothing staged.
-        await context.SaveChangesAsync();
+        Assert.Equal(0, await context.SaveChangesAsync());
 
         using var readContext = CreateContext();
         using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await FindSeededUserAsync(readManager);
         Assert.False(saved.TwoFactorEnabled);
         Assert.Equal(stampBefore, saved.SecurityStamp);
+        Assert.Equal(concurrencyStampBefore, saved.ConcurrencyStamp);
         Assert.Equal(0, await readManager.CountRecoveryCodesAsync(saved));
+    }
+
+    [Fact]
+    public async Task EnrollmentErrorWithExistingCodesLeavesTheLiveCodesForALaterSave()
+    {
+        var existingCodes = await SeedUserAsync(twoFactorEnabled: true, withRecoveryCodes: true);
+
+        using var context = CreateContext(new ThrowOnceOnRecoveryCodeSaveInterceptor());
+        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
+        var user = await FindSeededUserAsync(userManager);
+        var enrollment = new IdentityAuthenticatorEnrollment(userManager, context);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => enrollment.EnableAsync(user));
+
+        Assert.False(StagesRecoveryCodes(context.ChangeTracker));
+        Assert.Equal(0, await context.SaveChangesAsync());
+
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        var saved = await FindSeededUserAsync(readManager);
+        Assert.True(saved.TwoFactorEnabled);
+        Assert.Equal(existingCodes.Count, await readManager.CountRecoveryCodesAsync(saved));
+        Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, existingCodes[0])).Succeeded);
     }
 
     [Fact]
@@ -160,6 +186,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.False(user.TwoFactorEnabled);
         Assert.Equal(stampBefore, user.SecurityStamp);
         Assert.False(StagesRecoveryCodes(context.ChangeTracker));
+        Assert.Equal(EntityState.Unchanged, context.Entry(user).State);
     }
 
     [Fact]
@@ -292,6 +319,12 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     {
         using var context = CreateContext();
         return await context.Users.Where(user => user.Id == UserId).Select(user => user.SecurityStamp).SingleAsync();
+    }
+
+    private async Task<string?> ReadConcurrencyStampAsync()
+    {
+        using var context = CreateContext();
+        return await context.Users.Where(user => user.Id == UserId).Select(user => user.ConcurrencyStamp).SingleAsync();
     }
 
     // When the setup save is about to run with recovery codes staged, another request changes the

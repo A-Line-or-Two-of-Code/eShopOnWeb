@@ -31,7 +31,9 @@ public class EnableAuthenticator
     public async Task InvalidTokenReturnsFormWithoutCallingEnrollment()
     {
         var enrollment = new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.Enabled(CreateCodes("unused")));
-        var controller = CreateController(CreateUser(), tokenIsValid: false, enrollment);
+        var user = CreateUser();
+        var userManager = CreateUserManagerMock(user, tokenIsValid: false);
+        var controller = CreateController(userManager, enrollment);
 
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
@@ -39,6 +41,15 @@ public class EnableAuthenticator
         Assert.True(controller.ModelState.ContainsKey("Code"));
         Assert.Empty(enrollment.Calls);
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesKey));
+        Assert.False(user.TwoFactorEnabled);
+        Assert.Equal(InitialSecurityStamp, user.SecurityStamp);
+        // A wrong code may only read the account: any write through the user manager fails here.
+        // The UserManager constructor itself sets Logger, so that call is expected.
+        userManager.VerifySet(manager => manager.Logger = It.IsAny<ILogger>());
+        userManager.Verify(manager => manager.GetUserAsync(It.IsAny<ClaimsPrincipal>()));
+        userManager.Verify(manager => manager.VerifyTwoFactorTokenAsync(user, It.IsAny<string>(), It.IsAny<string>()));
+        userManager.Verify(manager => manager.GetAuthenticatorKeyAsync(user));
+        userManager.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -121,7 +132,10 @@ public class EnableAuthenticator
     };
 
     // Each call models one browser request: a new controller and context for the signed-in account.
-    private static ManageController CreateController(ApplicationUser user, bool tokenIsValid, IAuthenticatorEnrollment enrollment)
+    private static ManageController CreateController(ApplicationUser user, bool tokenIsValid, IAuthenticatorEnrollment enrollment) =>
+        CreateController(CreateUserManagerMock(user, tokenIsValid), enrollment);
+
+    private static Mock<UserManager<ApplicationUser>> CreateUserManagerMock(ApplicationUser user, bool tokenIsValid)
     {
         var userManager = new Mock<UserManager<ApplicationUser>>(
             Mock.Of<IUserStore<ApplicationUser>>(),
@@ -137,7 +151,11 @@ public class EnableAuthenticator
         userManager.Setup(manager => manager.VerifyTwoFactorTokenAsync(user, It.IsAny<string>(), It.IsAny<string>()))
             .ReturnsAsync(tokenIsValid);
         userManager.Setup(manager => manager.GetAuthenticatorKeyAsync(user)).ReturnsAsync(AuthenticatorKey);
+        return userManager;
+    }
 
+    private static ManageController CreateController(Mock<UserManager<ApplicationUser>> userManager, IAuthenticatorEnrollment enrollment)
+    {
         var signInManager = new Mock<SignInManager<ApplicationUser>>(
             userManager.Object,
             Mock.Of<IHttpContextAccessor>(),
