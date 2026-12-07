@@ -38,6 +38,8 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
            .AddEntityFrameworkStores<AppIdentityDbContext>()
                            .AddDefaultTokenProviders();
 
+builder.Services.AddSingleton(new JwtSigningKey(JwtSigningKey.Resolve(
+    builder.Configuration[JwtSigningKey.ConfigurationKey], builder.Environment.EnvironmentName)));
 builder.Services.AddScoped<ITokenClaimsService, IdentityTokenClaimService>();
 
 builder.Services.AddCoreServices(builder.Configuration);
@@ -183,3 +185,7 @@ app.UseEndpoints(endpoints =>
 
 app.Logger.LogInformation("LAUNCHING");
 app.Run();
+
+// ASP.NET Core 10 makes the top-level Program class public unless the project declares it.
+// Keeping it internal stops it clashing with PublicApi's public Program in projects that reference both.
+internal partial class Program { }
