@@ -24,7 +24,7 @@ The **eShopOnWeb** sample is related to the [eShopOnContainers](https://github.c
 The goal for this sample is to demonstrate some of the principles and patterns described in the [eBook](https://aka.ms/webappebook). It is not meant to be an eCommerce reference application, and as such it does not implement many features that would be obvious and/or essential to a real eCommerce application.
 
 > ### VERSIONS
-> #### The `main` branch is currently running ASP.NET Core 6.0.
+> #### The `main` branch is currently running ASP.NET Core 10.0.
 > #### Older versions are tagged.
 
 ## Topics (eBook TOC)
@@ -101,13 +101,22 @@ You can also run the samples in Docker (see below).
 You can run the Web sample by running these commands from the root folder (where the .sln file is located):
 
 ```
+export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
 docker-compose build
 docker-compose up
 ```
 
-You should be able to make requests to localhost:5106 for the Web project, and localhost:5200 for the Public API project once these commands complete. If you have any problems, especially with login, try from a new guest or incognito browser instance.
+`ESHOP_JWT_SIGNING_KEY` is the key that signs the admin API's tokens. Compose passes the same value to both apps and refuses to start without it (see [The JWT signing key](#the-jwt-signing-key)).
+
+You should be able to make requests to localhost:5106 for the Web project, and localhost:5200 for the Public API project once these commands complete. Inside their containers both apps listen on port 8080 and run as the image's non-root `app` user. If you have any problems, especially with login, try from a new guest or incognito browser instance.
 
 You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located).
+
+## The JWT signing key
+
+The Web app issues the tokens that the Blazor admin page sends to the Public API, and the Public API validates them, so both apps must use the same signing key. The key in `AuthorizationConstants.JWT_SECRET_KEY` is published in this repository, so anyone could forge an administrator token with it. That sample key is used only when `ASPNETCORE_ENVIRONMENT` is `Development` and no key is configured. Never deploy with the `Development` environment.
+
+In every other environment, set `Authentication__JwtSigningKey` (the `Authentication:JwtSigningKey` setting) on both apps to the same randomly generated value of at least 32 bytes, for example the output of `openssl rand -base64 48`. An app with a missing or shorter key, or with the published sample key, stops at startup.
 
 ## Community Extensions
 

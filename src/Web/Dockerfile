@@ -5,9 +5,10 @@
 # RUN JUST THIS CONTAINER FROM ROOT (folder with .sln file):
 # docker build --pull -t web -f src/Web/Dockerfile .
 #
-# RUN COMMAND
-#  docker run --name eshopweb --rm -it -p 5106:5106 web
-FROM mcr.microsoft.com/dotnet/sdk:6.0 AS build
+# RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
+# the same one PublicApi uses)
+#  docker run --name eshopweb --rm -it -p 5106:8080 -e Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" web
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /app
 
 COPY *.sln .
@@ -17,9 +18,11 @@ RUN dotnet restore
 
 RUN dotnet publish -c Release -o out
 
-FROM mcr.microsoft.com/dotnet/aspnet:6.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/src/Web/out ./
+# The aspnet image provides the non-root "app" user but does not switch to it.
+USER $APP_UID
 
 # Optional: Set this here if not setting it from docker-compose.yml
 # ENV ASPNETCORE_ENVIRONMENT Development

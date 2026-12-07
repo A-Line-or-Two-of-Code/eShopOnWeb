@@ -24,7 +24,8 @@ public class IdentityTokenClaimService : ITokenClaimsService
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = _signingKey.Value;
-        var user = await _userManager.FindByNameAsync(userName);
+        var user = await _userManager.FindByNameAsync(userName)
+            ?? throw new ArgumentNullException(nameof(userName), $"No user named '{userName}' exists.");
         var roles = await _userManager.GetRolesAsync(user);
         var claims = new List<Claim> { new Claim(ClaimTypes.Name, userName) };
 
