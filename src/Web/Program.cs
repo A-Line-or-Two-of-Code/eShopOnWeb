@@ -36,6 +36,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
            .AddDefaultUI()
            .AddEntityFrameworkStores<AppIdentityDbContext>()
+           .AddUserStore<ApplicationUserStore>()
                            .AddDefaultTokenProviders();
 // Registered after AddIdentity, which only adds its default validators when none is registered yet.
 builder.Services.AddScoped<IUserValidator<ApplicationUser>>(

@@ -35,6 +35,7 @@ Microsoft.eShopWeb.Infrastructure.Dependencies.ConfigureServices(builder.Configu
 
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
         .AddEntityFrameworkStores<AppIdentityDbContext>()
+        .AddUserStore<ApplicationUserStore>()
         .AddDefaultTokenProviders();
 // Registered after AddIdentity, which only adds its default validators when none is registered yet.
 builder.Services.AddScoped<IUserValidator<ApplicationUser>>(
