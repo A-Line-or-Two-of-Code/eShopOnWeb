@@ -9,6 +9,8 @@ services:
     build:
       context: .
       dockerfile: src/Web/Dockerfile
+    environment:
+      - DatabaseSeeding__Mode=SeedForWaitingHostsThenServe
     depends_on:
       sqlserver:
         condition: service_healthy

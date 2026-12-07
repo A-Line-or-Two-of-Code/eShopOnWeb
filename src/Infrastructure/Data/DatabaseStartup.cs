@@ -18,6 +18,12 @@ public enum DatabaseSeedingMode
     SeedThenServe,
 
     /// <summary>
+    /// Seed as <see cref="SeedThenServe"/> does, then check the sample accounts and record that
+    /// seeding completed, so hosts in <see cref="WaitForSeedThenServe"/> know they can start.
+    /// </summary>
+    SeedForWaitingHostsThenServe,
+
+    /// <summary>
     /// Leave migrations and seeding to another host, and serve only once that host has finished,
     /// so two hosts never migrate the same database at the same time.
     /// </summary>
@@ -29,7 +35,7 @@ public static class DatabaseStartup
     public const string ModeConfigurationKey = "DatabaseSeeding:Mode";
 
     /// <summary>
-    /// The seeding host stores an Identity user token under this provider and name on the
+    /// In <see cref="DatabaseSeedingMode.SeedForWaitingHostsThenServe"/>, the seeding host stores an Identity user token under this provider and name on the
     /// sample administrator once it has checked both sample accounts. User tokens are not
     /// added to sign-in claims, and the table already exists, so no migration is needed.
     /// </summary>
@@ -84,7 +90,10 @@ public static class DatabaseStartup
         switch (mode)
         {
             case DatabaseSeedingMode.SeedThenServe:
-                await SeedAsync(services, logger);
+                await SeedAsync(services, logger, recordCompletion: false);
+                return true;
+            case DatabaseSeedingMode.SeedForWaitingHostsThenServe:
+                await SeedAsync(services, logger, recordCompletion: true);
                 return true;
             case DatabaseSeedingMode.WaitForSeedThenServe:
                 return await WaitForSeedAsync(services, logger, maxWaitAttempts, waitDelay, cancellationToken);
@@ -117,7 +126,7 @@ public static class DatabaseStartup
         }
     }
 
-    private static async Task SeedAsync(IServiceProvider services, ILogger logger)
+    private static async Task SeedAsync(IServiceProvider services, ILogger logger, bool recordCompletion)
     {
         logger.LogInformation("Seeding Database...");
 
@@ -132,7 +141,10 @@ public static class DatabaseStartup
             var roleManager = scopedProvider.GetRequiredService<RoleManager<IdentityRole>>();
             var identityContext = scopedProvider.GetRequiredService<AppIdentityDbContext>();
             await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager);
-            await MarkSeedCompletedAsync(userManager, logger);
+            if (recordCompletion)
+            {
+                await RecordSeedCompletedAsync(identityContext, userManager, logger);
+            }
         }
         catch (Exception ex)
         {
@@ -144,8 +156,15 @@ public static class DatabaseStartup
     // sample accounts from an older version that never checked them. So this host checks
     // the outcome itself and records it; a waiting host trusts only that record. The record
     // stays when an operator later removes the demo user, so restarts do not depend on it.
-    private static async Task MarkSeedCompletedAsync(UserManager<ApplicationUser> userManager, ILogger logger)
+    private static async Task RecordSeedCompletedAsync(AppIdentityDbContext identityContext,
+        UserManager<ApplicationUser> userManager,
+        ILogger logger)
     {
+        if (await HasSeedCompletedRecordAsync(identityContext, CancellationToken.None))
+        {
+            return;
+        }
+
         var demoUser = await userManager.FindByNameAsync(AppIdentityDbContextSeed.DemoUserName);
         var adminUser = await userManager.FindByNameAsync(AppIdentityDbContextSeed.AdminUserName);
         var adminHasRole = adminUser is not null && await userManager.IsInRoleAsync(adminUser,
@@ -159,14 +178,23 @@ public static class DatabaseStartup
             return;
         }
 
-        var result = await userManager.SetAuthenticationTokenAsync(adminUser,
-            SeedCompletedTokenProvider, SeedCompletedTokenName, bool.TrueString);
-        if (!result.Succeeded)
+        // Added straight to the token table: saving it through UserManager would also change the
+        // administrator's concurrency stamp and make an edit of that account in progress fail.
+        identityContext.UserTokens.Add(new IdentityUserToken<string>
         {
-            throw new InvalidOperationException(
-                $"Could not record that seeding completed: {string.Join(" ", result.Errors.Select(e => e.Description))}");
-        }
+            UserId = adminUser.Id,
+            LoginProvider = SeedCompletedTokenProvider,
+            Name = SeedCompletedTokenName,
+            Value = bool.TrueString,
+        });
+        await identityContext.SaveChangesAsync();
     }
+
+    private static Task<bool> HasSeedCompletedRecordAsync(AppIdentityDbContext identityContext,
+        CancellationToken cancellationToken) =>
+        identityContext.UserTokens.AnyAsync(token =>
+            token.LoginProvider == SeedCompletedTokenProvider && token.Name == SeedCompletedTokenName,
+            cancellationToken);
 
     private static async Task<bool> WaitForSeedAsync(IServiceProvider services,
         ILogger logger,
@@ -200,9 +228,7 @@ public static class DatabaseStartup
             return !await HasPendingMigrationsAsync(catalogContext, cancellationToken)
                 && !await HasPendingMigrationsAsync(identityContext, cancellationToken)
                 && await catalogContext.CatalogItems.AnyAsync(cancellationToken)
-                && await identityContext.UserTokens.AnyAsync(token =>
-                    token.LoginProvider == SeedCompletedTokenProvider && token.Name == SeedCompletedTokenName,
-                    cancellationToken);
+                && await HasSeedCompletedRecordAsync(identityContext, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -76,12 +76,14 @@ public class ComposeStartupOrderTests
     }
 
     [Fact]
-    public void WebKeepsTheDefaultSeedingMode()
+    public void WebSeedsAndRecordsCompletionForThePublicApi()
     {
         var web = Mapping(ComposeServices, WebService);
         var environment = EnvironmentEntries(web).Concat(EnvironmentEntries(Mapping(OverrideServices, WebService)));
 
-        Assert.DoesNotContain(environment, entry => entry.StartsWith(SeedingModeVariable + "=", StringComparison.Ordinal));
+        Assert.Equal(
+            new[] { $"{SeedingModeVariable}=SeedForWaitingHostsThenServe" },
+            environment.Where(entry => entry.StartsWith(SeedingModeVariable + "=", StringComparison.Ordinal)));
     }
 
     [Theory]

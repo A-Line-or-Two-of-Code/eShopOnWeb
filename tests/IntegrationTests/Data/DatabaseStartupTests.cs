@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
@@ -9,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.eShopWeb.ApplicationCore.Constants;
 using Microsoft.eShopWeb.ApplicationCore.Entities;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Microsoft.eShopWeb.Infrastructure.Identity;
@@ -42,7 +44,7 @@ public class DatabaseStartupTests
     public async Task WaitModeAgainstASeededCatalogServesWithoutWritingRows()
     {
         await using var services = NewDatabaseStartupServices();
-        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe,
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedForWaitingHostsThenServe,
             new DatabaseStartupRecordingLogger(), CancellationToken.None);
         var itemsBefore = await CountCatalogItemsAsync(services);
 
@@ -170,7 +172,7 @@ public class DatabaseStartupTests
     public async Task WaitModeAfterACheckedSeedServesWhenTheDemoUserWasRemoved()
     {
         await using var services = NewDatabaseStartupServices();
-        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe,
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedForWaitingHostsThenServe,
             new DatabaseStartupRecordingLogger(), CancellationToken.None);
         using (var scope = services.CreateScope())
         {
@@ -194,13 +196,64 @@ public class DatabaseStartupTests
         await using var services = NewDatabaseStartupServices(
             identity => identity.AddUserValidator<DatabaseStartupRejectDemoUserValidator>());
         var seedLogger = new DatabaseStartupRecordingLogger();
-        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe, seedLogger, CancellationToken.None);
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedForWaitingHostsThenServe, seedLogger,
+            CancellationToken.None);
 
         var shouldServe = await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
 
         Assert.False(shouldServe);
         Assert.Contains(seedLogger.Messages, message => message.StartsWith("Seeding left the sample accounts incomplete"));
+    }
+
+    // Outside Compose no host waits, so the default startup writes nothing beyond the seed.
+    [Fact]
+    public async Task SeedModeWritesNoCompletionRecord()
+    {
+        await using var services = NewDatabaseStartupServices();
+
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe,
+            new DatabaseStartupRecordingLogger(), CancellationToken.None);
+
+        using var scope = services.CreateScope();
+        var identityContext = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>();
+        Assert.Equal(0, await identityContext.UserTokens.CountAsync());
+    }
+
+    // A restart of the seeding host must not change the administrator's row: an edit of that
+    // account loaded before the restart would otherwise fail its concurrency check.
+    [Theory]
+    [InlineData(DatabaseSeedingMode.SeedThenServe)]
+    [InlineData(DatabaseSeedingMode.SeedForWaitingHostsThenServe)]
+    public async Task SeedingAgainKeepsAnAdministratorPasswordChangeInProgressValid(DatabaseSeedingMode restartMode)
+    {
+        await using var identityConnection = new SqliteConnection("DataSource=:memory:");
+        await identityConnection.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<CatalogContext>(o => o.UseInMemoryDatabase($"DatabaseStartupCatalog-{Guid.NewGuid()}"));
+        services.AddDbContext<AppIdentityDbContext>(o => o.UseSqlite(identityConnection));
+        services.AddIdentityCore<ApplicationUser>()
+            .AddRoles<IdentityRole>()
+            .AddEntityFrameworkStores<AppIdentityDbContext>();
+        await using var provider = services.BuildServiceProvider();
+        using (var setup = provider.CreateScope())
+        {
+            await setup.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database.EnsureCreatedAsync();
+        }
+        await DatabaseStartup.RunAsync(provider, DatabaseSeedingMode.SeedThenServe,
+            new DatabaseStartupRecordingLogger(), CancellationToken.None);
+
+        using var edit = provider.CreateScope();
+        var userManager = edit.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var admin = await userManager.FindByNameAsync(AppIdentityDbContextSeed.AdminUserName);
+        Assert.NotNull(admin);
+        await DatabaseStartup.RunAsync(provider, restartMode, new DatabaseStartupRecordingLogger(), CancellationToken.None);
+
+        var result = await userManager.ChangePasswordAsync(admin,
+            AuthorizationConstants.DEFAULT_PASSWORD, "Changed-Password-1");
+
+        Assert.True(result.Succeeded, string.Join(", ", result.Errors.Select(error => error.Code)));
     }
 
     // Identity migrations are applied before the seeding host creates the sample users,
