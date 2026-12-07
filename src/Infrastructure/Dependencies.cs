@@ -22,8 +22,9 @@ public static class Dependencies
             services.AddDbContext<CatalogContext>(c =>
                c.UseInMemoryDatabase("Catalog"));
          
+            var identitySaveGuard = new InMemoryIdentitySaveGuard();
             services.AddDbContext<AppIdentityDbContext>(options =>
-                options.UseInMemoryDatabase("Identity"));
+                options.UseInMemoryDatabase("Identity").AddInterceptors(identitySaveGuard));
         }
         else
         {
