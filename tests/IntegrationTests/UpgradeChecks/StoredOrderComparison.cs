@@ -99,6 +99,18 @@ public static class StoredOrderComparison
         }
     }
 
+    /// <summary>
+    /// Returns why the manifest does not cover a stored line with no picture, or null when it does.
+    /// </summary>
+    /// <remarks>
+    /// The line-by-line comparison only checks the lines the writer recorded, so a writer that never
+    /// stored a null picture would pass it without testing how such a row reads back.
+    /// </remarks>
+    public static string? DescribeMissingNullPictureLine(IReadOnlyList<RecordedOrder> recorded) =>
+        recorded.SelectMany(order => order.Lines).Any(line => line.PictureUri is null)
+            ? null
+            : "The manifest records no line whose PictureUri is null, so a stored line with no picture was not checked.";
+
     private static IEnumerable<string> CompareOrder(RecordedOrder recordedOrder, ReloadedOrder reloadedOrder)
     {
         var orderId = recordedOrder.OrderId;
