@@ -30,6 +30,9 @@ RUN apt-get update \
     && apt-get -y install git openssh-client less iproute2 procps apt-transport-https gnupg2 curl lsb-release \
     #
     # Create a non-root user to use if preferred - see https://aka.ms/vscode-remote/containers/non-root-user.
+    # The Ubuntu 24.04 base of the .NET 10 SDK image already has an "ubuntu" user and group with ID 1000,
+    # which would make groupadd and useradd below fail, so remove them first.
+    && if id -u ubuntu > /dev/null 2>&1; then userdel --remove ubuntu; fi \
     && groupadd --gid $USER_GID $USERNAME \
     && useradd -s /bin/bash --uid $USER_UID --gid $USER_GID -m $USERNAME \
     # [Optional] Add sudo support for the non-root user
