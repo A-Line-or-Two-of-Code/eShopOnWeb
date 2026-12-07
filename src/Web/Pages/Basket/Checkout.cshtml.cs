@@ -14,22 +14,19 @@ namespace Microsoft.eShopWeb.Web.Pages.Basket;
 [Authorize]
 public class CheckoutModel : PageModel
 {
-    private readonly IBasketService _basketService;
     private readonly SignInManager<ApplicationUser> _signInManager;
-    private readonly IOrderService _orderService;
+    private readonly ICheckoutService _checkoutService;
     private string? _username = null;
     private readonly IBasketViewModelService _basketViewModelService;
     private readonly IAppLogger<CheckoutModel> _logger;
 
-    public CheckoutModel(IBasketService basketService,
-        IBasketViewModelService basketViewModelService,
+    public CheckoutModel(IBasketViewModelService basketViewModelService,
         SignInManager<ApplicationUser> signInManager,
-        IOrderService orderService,
+        ICheckoutService checkoutService,
         IAppLogger<CheckoutModel> logger)
     {
-        _basketService = basketService;
         _signInManager = signInManager;
-        _orderService = orderService;
+        _checkoutService = checkoutService;
         _basketViewModelService = basketViewModelService;
         _logger = logger;
     }
@@ -53,9 +50,10 @@ public class CheckoutModel : PageModel
             }
 
             var updateModel = items.ToDictionary(b => b.Id.ToString(), b => b.Quantity);
-            await _basketService.SetQuantities(BasketModel.Id, updateModel);
-            await _orderService.CreateOrderAsync(BasketModel.Id, new Address("123 Main St.", "Kent", "OH", "United States", "44240"));
-            await _basketService.DeleteBasketAsync(BasketModel.Id);
+            await _checkoutService.CheckoutAsync(BasketModel.Id,
+                updateModel,
+                new Address("123 Main St.", "Kent", "OH", "United States", "44240"),
+                HttpContext.RequestAborted);
         }
         catch (EmptyBasketOnCheckoutException emptyBasketOnCheckoutException)
         {

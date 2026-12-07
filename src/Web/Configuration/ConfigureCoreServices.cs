@@ -19,6 +19,7 @@ public static class ConfigureCoreServices
 
         services.AddScoped<IBasketService, BasketService>();
         services.AddScoped<IOrderService, OrderService>();
+        services.AddScoped<ICheckoutService, CheckoutService>();
         services.AddScoped<IBasketQueryService, BasketQueryService>();
         services.AddSingleton<IUriComposer>(new UriComposer(configuration.Get<CatalogSettings>() ?? new CatalogSettings()));
         services.AddScoped(typeof(IAppLogger<>), typeof(LoggerAdapter<>));
