@@ -2,7 +2,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 using Xunit;
 
@@ -20,18 +19,9 @@ public class CheckoutServiceTests
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
         var shirtId = database.SeedCatalogItem("Shirt", 19.49m);
 
-        int basketId;
-        int shirtLineId;
-        using (var seedContext = database.CreateContext())
-        {
-            var basket = new Basket(BuyerId);
-            basket.AddItem(mugId, 8.50m, 1);
-            basket.AddItem(shirtId, 19.49m, 2);
-            seedContext.Baskets.Add(basket);
-            await seedContext.SaveChangesAsync();
-            basketId = basket.Id;
-            shirtLineId = basket.Items.Single(i => i.CatalogItemId == shirtId).Id;
-        }
+        var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1), (shirtId, 19.49m, 2));
+        var basketId = basket.Id;
+        var shirtLineId = basket.Items.Single(i => i.CatalogItemId == shirtId).Id;
 
         await using (var requestContext = database.CreateContext())
         {
