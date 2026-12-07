@@ -124,7 +124,7 @@ public class DatabaseStartupTests
         {
             await databases.AddCatalogRowAsync();
         }
-        await databases.AddAdminInAdministratorsRoleAsync();
+        await databases.AddSampleAccountsAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
@@ -139,12 +139,29 @@ public class DatabaseStartupTests
         await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
         await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
         await databases.AddCatalogRowAsync();
-        await databases.AddAdminInAdministratorsRoleAsync();
+        await databases.AddSampleAccountsAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
 
         Assert.True(shouldServe);
+    }
+
+    // The seeding host ignores a failed demo user creation and still assigns the
+    // administrator role, so that role alone must not count as seeded.
+    [Fact]
+    public async Task WaitModeOnARelationalDatabaseWaitsUntilTheDemoUserExists()
+    {
+        await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
+        await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
+        await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
+        await databases.AddCatalogRowAsync();
+        await databases.AddAdminInAdministratorsRoleAsync();
+
+        var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.False(shouldServe);
     }
 
     // Identity migrations are applied before the seeding host creates the sample users,
@@ -275,6 +292,16 @@ public class DatabaseStartupTests
                 BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS.ToUpperInvariant());
             await database.ExecuteSqlRawAsync(
                 "INSERT INTO \"AspNetUserRoles\" (\"UserId\", \"RoleId\") VALUES ('u1', 'r1')");
+        }
+
+        public async Task AddSampleAccountsAsync()
+        {
+            await AddAdminInAdministratorsRoleAsync();
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database;
+            await database.ExecuteSqlRawAsync(
+                "INSERT INTO \"AspNetUsers\" (\"Id\", \"NormalizedUserName\") VALUES ('u2', {0})",
+                AppIdentityDbContextSeed.DemoUserName.ToUpperInvariant());
         }
 
         public async ValueTask DisposeAsync()
