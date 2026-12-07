@@ -13,12 +13,17 @@
 # when it cannot prepare the identity database. On startup it applies the identity migrations and then
 # creates the administrator, so the SQL Server must meet all of these conditions:
 #  - The login can create the Microsoft.eShopOnWeb.Identity database, or owns (db_owner) an existing one.
-#  - The connection passes the certificate check. For a certificate from a private certificate authority,
-#    trust that authority on the host instead of turning the check off.
-#  - ESHOP_ADMIN_EMAIL is unused in that database, or already belongs to an administrator.
-# This command sets only the identity database. CatalogConnection keeps its LocalDB default, so the app
-# starts and creates the administrator, but once you sign in every page fails (the page header reads your
-# basket from the catalog database) until you also set ConnectionStrings__CatalogConnection.
+#  - The connection passes the certificate check. The check runs inside the Web container, so trusting a
+#    private certificate authority on the host is not enough. Build an image from this one that, as root,
+#    copies the authority's PEM certificate into /usr/local/share/ca-certificates/ under a .crt name and
+#    runs update-ca-certificates, then switches back to USER $APP_UID. Do not turn the check off instead.
+#  - ESHOP_ADMIN_EMAIL is unused in that database, or already belongs to an administrator. The app creates
+#    a new administrator with ESHOP_ADMIN_PASSWORD. It leaves an existing administrator and its password
+#    unchanged, so in that case sign in with that administrator's current password.
+# This command sets only the identity database. CatalogConnection keeps its LocalDB default. The app starts,
+# creates the administrator and shows the sign-in page. But everything that reads the catalog database
+# fails until you also set ConnectionStrings__CatalogConnection: the home page catalog, the basket, the
+# basket count in the page header after sign-in, and sign-in itself when the browser has a basket cookie.
 # Inside the container, "localhost" is the container itself, so use a host name the container can reach.
 # If SQL Server runs in another container, put both on a private Docker network: add --network <network>
 # to docker run, use the SQL Server container's name as <host>, and do not publish its port.
