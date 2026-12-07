@@ -118,6 +118,21 @@ The stack starts in this order:
 - Web and the Public API start only after that health check passes. If SQL Server never becomes healthy, Compose reports that the dependency failed and does not start them.
 - Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe` and checks the database until the migrations are applied, the catalog has items, and the sample administrator has its role. After each check that fails, it waits 5 seconds before the next one, and it serves requests only once a check succeeds. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
 
+If you already ran this stack with the earlier `mcr.microsoft.com/azure-sql-edge` image, read this before you update. The databases live inside the `sqlserver` container, because Compose mounts no volume for them. The image change makes Compose replace that container on the next `docker compose up`. The new container starts with empty databases, and Web seeds the sample data again. Any catalog changes, orders and accounts you made are lost. If you want to keep them, copy the database files out before you update, and copy them into the new container before it first starts:
+
+```
+# Before you pull this change, with the old stack still in place
+docker compose stop
+docker cp "$(docker compose ps -aq sqlserver)":/var/opt/mssql/data ./mssql-data-backup
+
+# After you pull this change
+docker compose create
+docker cp ./mssql-data-backup/. "$(docker compose ps -aq sqlserver)":/var/opt/mssql/data
+docker compose up
+```
+
+These steps have not been tested against a running container. If SQL Server cannot open the copied files (for example, because of file ownership inside the container), the backup still holds them, so you can retry or attach the databases by hand.
+
 That SQL Server image is published for amd64 only. `docker-compose.yml` sets `platform: linux/amd64` for it, so on Apple Silicon and other arm64 machines Docker must be able to emulate amd64. Docker Desktop can do this, and it runs slower.
 
 Web still answers on its port after a seeding failure, so an open port does not prove the stack works. To check the stack, open the catalog at localhost:5106 and sign in, and request localhost:5200/api/catalog-items from the Public API. Also check that the Web logs do not contain `An error occurred seeding the DB.`, and that the Public API container is still running.
