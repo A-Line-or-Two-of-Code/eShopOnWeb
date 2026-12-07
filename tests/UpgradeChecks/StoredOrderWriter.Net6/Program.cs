@@ -32,8 +32,14 @@ public static class Program
     private static readonly TimeSpan ServerWaitLimit = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ServerRetryDelay = TimeSpan.FromSeconds(2);
 
-    // Every line across both orders has its own product id, name and picture, so a detail
-    // attached to the wrong line, or to the wrong order, shows up as a mismatch.
+    // CatalogItemOrdered's constructor rejects a missing picture, so a line meant to be stored
+    // without one is built with this URL and has its picture cleared before the save.
+    private const string PictureClearedBeforeSave = "http://catalogbaseurltobereplaced/images/products/cleared-before-save.png";
+
+    // Every line across both orders has its own product id and name, and every picture is distinct
+    // or missing, so a detail attached to the wrong line, or to the wrong order, shows up as a
+    // mismatch. Product 207 has no picture: the old schema allows a NULL ItemOrdered_PictureUri,
+    // and the upgraded mapping must still build ItemOrdered for such a row.
     private static readonly IReadOnlyList<IReadOnlyList<ProductLine>> OrdersToSave = new[]
     {
         new[]
@@ -47,6 +53,7 @@ public static class Program
             new ProductLine(204, ".NET Foundation Sweatshirt", "http://catalogbaseurltobereplaced/images/products/4.png", 12.00m, 4),
             new ProductLine(205, "Roslyn Red Sheet", "http://catalogbaseurltobereplaced/images/products/5.png", 8.50m, 5),
             new ProductLine(206, ".NET Blue Sweatshirt", "http://catalogbaseurltobereplaced/images/products/6.png", 12.00m, 6),
+            new ProductLine(207, ".NET Bot Gift Card", null, 25.00m, 7),
         },
     };
 
@@ -111,6 +118,7 @@ public static class Program
 
         var orders = OrdersToSave.Select(NewOrder).ToList();
         context.Orders.AddRange(orders);
+        ClearPicturesOfLinesWithoutOne(context, orders);
         await context.SaveChangesAsync();
 
         var manifest = new StoredOrderManifest(
@@ -167,9 +175,29 @@ public static class Program
             new Address("123 Main St.", "Kent", "OH", "United States", "44240"),
             // Each line gets its own CatalogItemOrdered: EF tracks an owned instance under one owner only.
             lines.Select(line => new OrderItem(
-                new CatalogItemOrdered(line.CatalogItemId, line.ProductName, line.PictureUri),
+                new CatalogItemOrdered(line.CatalogItemId, line.ProductName, line.PictureUri ?? PictureClearedBeforeSave),
                 line.UnitPrice,
                 line.Units)).ToList());
+
+    // Sets the tracked picture to null so the INSERT stores NULL, and the manifest, which Record
+    // builds from these same entities, records null for the line too. Lines are matched by product
+    // id, which is unique across the fixture, so the null lands on the intended product whatever
+    // order the items come back in.
+    private static void ClearPicturesOfLinesWithoutOne(CatalogContext context, IReadOnlyList<Order> orders)
+    {
+        var productsWithoutPicture = OrdersToSave
+            .SelectMany(lines => lines)
+            .Where(line => line.PictureUri is null)
+            .Select(line => line.CatalogItemId)
+            .ToHashSet();
+        var itemsWithoutPicture = orders
+            .SelectMany(order => order.OrderItems)
+            .Where(item => productsWithoutPicture.Contains(item.ItemOrdered.CatalogItemId));
+        foreach (var item in itemsWithoutPicture)
+        {
+            context.Entry(item.ItemOrdered).Property(nameof(CatalogItemOrdered.PictureUri)).CurrentValue = null;
+        }
+    }
 
     private static RecordedOrder Record(Order order) =>
         new(
@@ -184,5 +212,5 @@ public static class Program
         ?? typeof(DbContext).Assembly.GetName().Version?.ToString()
         ?? "unknown";
 
-    private sealed record ProductLine(int CatalogItemId, string ProductName, string PictureUri, decimal UnitPrice, int Units);
+    private sealed record ProductLine(int CatalogItemId, string ProductName, string? PictureUri, decimal UnitPrice, int Units);
 }

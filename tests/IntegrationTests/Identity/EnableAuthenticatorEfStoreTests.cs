@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -165,7 +164,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => enrollment.EnableAsync(user));
 
-        Assert.False(StagesRecoveryCodes(context.ChangeTracker));
+        Assert.False(StagesUserToken(context.ChangeTracker));
         Assert.Equal(0, await context.SaveChangesAsync());
 
         using var readContext = CreateContext();
@@ -225,7 +224,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.IsType<AuthenticatorEnrollmentResult.SaveFailed>(result);
         Assert.False(user.TwoFactorEnabled);
         Assert.Equal(stampBefore, user.SecurityStamp);
-        Assert.False(StagesRecoveryCodes(context.ChangeTracker));
+        Assert.False(StagesUserToken(context.ChangeTracker));
         Assert.Equal(EntityState.Unchanged, context.Entry(user).State);
     }
 
@@ -377,42 +376,6 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         return await context.Users.Where(user => user.Id == UserId).Select(user => user.ConcurrencyStamp).SingleAsync();
     }
 
-    // When the setup save is about to run with recovery codes staged, another request changes the
-    // account's concurrency stamp. The setup save then hits a real concurrency conflict in the database.
-    private sealed class ConcurrentAccountEditInterceptor : SaveChangesInterceptor
-    {
-        private readonly string _userId;
-
-        public ConcurrentAccountEditInterceptor(string userId) => _userId = userId;
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            var context = eventData.Context;
-            if (context != null && StagesRecoveryCodes(context.ChangeTracker))
-            {
-                DbConnection connection = context.Database.GetDbConnection();
-                await using var command = connection.CreateCommand();
-                command.CommandText = "UPDATE AspNetUsers SET ConcurrencyStamp = $stamp WHERE Id = $id";
-                AddParameter(command, "$stamp", Guid.NewGuid().ToString());
-                AddParameter(command, "$id", _userId);
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            return result;
-        }
-
-        private static void AddParameter(DbCommand command, string name, string value)
-        {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = name;
-            parameter.Value = value;
-            command.Parameters.Add(parameter);
-        }
-    }
-
     // Counts the saves a context makes, so a test can show enrollment saves exactly once.
     private sealed class EnrollmentSaveCountingInterceptor : SaveChangesInterceptor
     {
@@ -428,8 +391,9 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         }
     }
 
-    // Fails the first save that carries recovery codes with an error the user store does not handle,
-    // and lets every later save through, so a test can see what a later save in the same context writes.
+    // Fails the first save that writes a user token (during setup, the recovery codes) with an error the
+    // user store does not handle, and lets every later save through, so a test can see what a later save
+    // in the same context writes.
     private sealed class ThrowOnceOnRecoveryCodeSaveInterceptor : SaveChangesInterceptor
     {
         private bool _hasThrown;
@@ -440,7 +404,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
             CancellationToken cancellationToken = default)
         {
             var context = eventData.Context;
-            if (!_hasThrown && context != null && StagesRecoveryCodes(context.ChangeTracker))
+            if (!_hasThrown && context != null && StagesUserToken(context.ChangeTracker))
             {
                 _hasThrown = true;
                 throw new InvalidOperationException("Simulated save error.");
