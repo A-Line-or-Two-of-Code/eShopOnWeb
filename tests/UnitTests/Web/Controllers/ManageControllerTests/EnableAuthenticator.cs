@@ -16,103 +16,130 @@ using Xunit;
 
 namespace Microsoft.eShopWeb.UnitTests.Web.Controllers.ManageControllerTests;
 
+// Checks only the form response of EnableAuthenticator. What the Identity store saves is checked
+// against the Entity Framework store in tests/IntegrationTests/Identity/EnableAuthenticatorEfStoreTests.cs.
 public class EnableAuthenticator
 {
     private const string UserId = "user-1";
     private const string Email = "user@example.com";
     private const string AuthenticatorKey = "JBSWY3DPEHPK3PXP";
+    private const string FormattedAuthenticatorKey = "jbsw y3dp ehpk 3pxp";
+    private const string InitialSecurityStamp = "initial-stamp";
     private const string RecoveryCodesKey = "RecoveryCodesKey";
-    private static readonly IReadOnlyList<string> OldRecoveryCodes = new[] { "old-code-1", "old-code-2" };
 
     [Fact]
-    public async Task FailedSaveKeepsTwoFactorOffAndOldCodes()
+    public async Task InvalidTokenReturnsFormWithoutCallingEnrollment()
     {
-        var store = new RecordingUserStore(UserId, Email, AuthenticatorKey, twoFactorEnabled: false, OldRecoveryCodes) { FailSave = true };
-        var controller = CreateController(store, tokenIsValid: true);
+        var enrollment = new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.Enabled(CreateCodes("unused")));
+        var controller = CreateController(CreateUser(), tokenIsValid: false, enrollment);
 
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         Assert.IsType<ViewResult>(result);
-        Assert.False(controller.ModelState.IsValid);
-        Assert.False(store.PersistedTwoFactorEnabled);
-        Assert.Equal(OldRecoveryCodes, store.PersistedRecoveryCodes);
-        Assert.Equal(AuthenticatorKey, store.PersistedAuthenticatorKey);
+        Assert.True(controller.ModelState.ContainsKey("Code"));
+        Assert.Empty(enrollment.Calls);
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesKey));
     }
 
     [Fact]
-    public async Task RetryAfterFailedSaveEnablesTwoFactorWithShownCodes()
+    public async Task SaveFailedReturnsFormWithRetryErrorAndReloadedKey()
     {
-        var store = new RecordingUserStore(UserId, Email, AuthenticatorKey, twoFactorEnabled: false, OldRecoveryCodes) { FailSave = true };
-        await CreateController(store, tokenIsValid: true).EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
-
-        store.FailSave = false;
-        var retryController = CreateController(store, tokenIsValid: true);
-        var result = await retryController.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
-
-        var redirect = Assert.IsType<RedirectToActionResult>(result);
-        Assert.Equal(nameof(ManageController.ShowRecoveryCodes), redirect.ActionName);
-        Assert.True(store.PersistedTwoFactorEnabled);
-        var shownCodes = Assert.IsType<string[]>(retryController.TempData[RecoveryCodesKey]);
-        Assert.Equal(shownCodes, store.PersistedRecoveryCodes);
-        Assert.Equal(AuthenticatorKey, store.PersistedAuthenticatorKey);
-    }
-
-    [Fact]
-    public async Task FailedSaveKeepsTwoFactorOnAndLiveCodes()
-    {
-        var store = new RecordingUserStore(UserId, Email, AuthenticatorKey, twoFactorEnabled: true, OldRecoveryCodes) { FailSave = true };
-        var controller = CreateController(store, tokenIsValid: true);
+        var enrollment = new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.SaveFailed());
+        var controller = CreateController(CreateUser(), tokenIsValid: true, enrollment);
 
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
-        Assert.IsType<ViewResult>(result);
+        var view = Assert.IsType<ViewResult>(result);
         Assert.False(controller.ModelState.IsValid);
-        Assert.True(store.PersistedTwoFactorEnabled);
-        Assert.Equal(OldRecoveryCodes, store.PersistedRecoveryCodes);
+        var formErrors = controller.ModelState[string.Empty];
+        Assert.NotNull(formErrors);
+        Assert.Contains(
+            formErrors.Errors,
+            error => error.ErrorMessage == "Recovery codes could not be saved. Please try again.");
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesKey));
+        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
+        Assert.Equal(FormattedAuthenticatorKey, model.SharedKey);
+        Assert.NotNull(model.AuthenticatorUri);
     }
 
     [Fact]
-    public async Task SuccessfulSaveEnablesTwoFactorAndShowsTenCodes()
+    public async Task EnrollmentReceivesUserWithTheFlagAndStampItWasLoadedWith()
     {
-        var store = new RecordingUserStore(UserId, Email, AuthenticatorKey, twoFactorEnabled: false, OldRecoveryCodes);
-        var stampBefore = store.PersistedSecurityStamp;
-        var controller = CreateController(store, tokenIsValid: true);
+        var enrollment = new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.Enabled(CreateCodes("code")));
+        var controller = CreateController(CreateUser(), tokenIsValid: true, enrollment);
+
+        await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
+
+        var call = Assert.Single(enrollment.Calls);
+        Assert.Equal(UserId, call.UserId);
+        Assert.False(call.TwoFactorEnabled);
+        Assert.Equal(InitialSecurityStamp, call.SecurityStamp);
+    }
+
+    [Fact]
+    public async Task EnabledRedirectsAndShowsTheReturnedCodes()
+    {
+        var codes = CreateCodes("code");
+        var enrollment = new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.Enabled(codes));
+        var controller = CreateController(CreateUser(), tokenIsValid: true, enrollment);
 
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
         Assert.Equal(nameof(ManageController.ShowRecoveryCodes), redirect.ActionName);
-        Assert.True(store.PersistedTwoFactorEnabled);
         var shownCodes = Assert.IsType<string[]>(controller.TempData[RecoveryCodesKey]);
-        Assert.Equal(10, shownCodes.Length);
-        Assert.Equal(shownCodes, store.PersistedRecoveryCodes);
-        Assert.NotEqual(stampBefore, store.PersistedSecurityStamp);
+        Assert.Equal(codes, shownCodes);
     }
 
     [Fact]
-    public async Task InvalidTokenLeavesAccountUnchanged()
+    public async Task RetryAfterSaveFailedShowsTheCodesOfTheSecondCall()
     {
-        var store = new RecordingUserStore(UserId, Email, AuthenticatorKey, twoFactorEnabled: false, OldRecoveryCodes);
-        var stampBefore = store.PersistedSecurityStamp;
-        var controller = CreateController(store, tokenIsValid: false);
+        var failed = CreateController(CreateUser(), tokenIsValid: true,
+            new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.SaveFailed()));
+        await failed.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
-        var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
+        var retryCodes = CreateCodes("retry-code");
+        var retry = CreateController(CreateUser(), tokenIsValid: true,
+            new EnableAuthenticatorFakeEnrollment(new AuthenticatorEnrollmentResult.Enabled(retryCodes)));
+        var result = await retry.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
-        Assert.IsType<ViewResult>(result);
-        Assert.False(store.PersistedTwoFactorEnabled);
-        Assert.Equal(OldRecoveryCodes, store.PersistedRecoveryCodes);
-        Assert.Equal(stampBefore, store.PersistedSecurityStamp);
-        Assert.False(controller.TempData.ContainsKey(RecoveryCodesKey));
+        var redirect = Assert.IsType<RedirectToActionResult>(result);
+        Assert.Equal(nameof(ManageController.ShowRecoveryCodes), redirect.ActionName);
+        Assert.Equal(retryCodes, Assert.IsType<string[]>(retry.TempData[RecoveryCodesKey]));
     }
 
-    // Each call models one browser request: a new controller and context over the same saved account.
-    private static ManageController CreateController(RecordingUserStore store, bool tokenIsValid)
+    private static string[] CreateCodes(string prefix) =>
+        Enumerable.Range(1, 10).Select(index => $"{prefix}-{index}").ToArray();
+
+    private static ApplicationUser CreateUser() => new()
     {
-        var userManager = new TokenCheckOverrideUserManager(store, tokenIsValid);
+        Id = UserId,
+        UserName = Email,
+        Email = Email,
+        TwoFactorEnabled = false,
+        SecurityStamp = InitialSecurityStamp
+    };
+
+    // Each call models one browser request: a new controller and context for the signed-in account.
+    private static ManageController CreateController(ApplicationUser user, bool tokenIsValid, IAuthenticatorEnrollment enrollment)
+    {
+        var userManager = new Mock<UserManager<ApplicationUser>>(
+            Mock.Of<IUserStore<ApplicationUser>>(),
+            Options.Create(new IdentityOptions()),
+            new PasswordHasher<ApplicationUser>(),
+            Array.Empty<IUserValidator<ApplicationUser>>(),
+            Array.Empty<IPasswordValidator<ApplicationUser>>(),
+            new UpperInvariantLookupNormalizer(),
+            new IdentityErrorDescriber(),
+            Mock.Of<IServiceProvider>(),
+            Mock.Of<ILogger<UserManager<ApplicationUser>>>());
+        userManager.Setup(manager => manager.GetUserAsync(It.IsAny<ClaimsPrincipal>())).ReturnsAsync(user);
+        userManager.Setup(manager => manager.VerifyTwoFactorTokenAsync(user, It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(tokenIsValid);
+        userManager.Setup(manager => manager.GetAuthenticatorKeyAsync(user)).ReturnsAsync(AuthenticatorKey);
+
         var signInManager = new Mock<SignInManager<ApplicationUser>>(
-            userManager,
+            userManager.Object,
             Mock.Of<IHttpContextAccessor>(),
             Mock.Of<IUserClaimsPrincipalFactory<ApplicationUser>>(),
             Options.Create(new IdentityOptions()),
@@ -126,167 +153,35 @@ public class EnableAuthenticator
         };
 
         return new ManageController(
-            userManager,
+            userManager.Object,
             signInManager.Object,
             Mock.Of<IEmailSender>(),
             Mock.Of<IAppLogger<ManageController>>(),
-            UrlEncoder.Default)
+            UrlEncoder.Default,
+            enrollment)
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext },
             TempData = new TempDataDictionary(httpContext, Mock.Of<ITempDataProvider>())
         };
     }
 
-    // Uses the real Identity logic for every write and replaces only the time-based code check.
-    private sealed class TokenCheckOverrideUserManager : UserManager<ApplicationUser>
+    // Returns a fixed result and records the user fields it was given, so a test can tell whether
+    // the controller changed the account itself before handing it over.
+    private sealed class EnableAuthenticatorFakeEnrollment : IAuthenticatorEnrollment
     {
-        private readonly bool _tokenIsValid;
+        private readonly AuthenticatorEnrollmentResult _result;
+        private readonly List<EnableAuthenticatorEnrollmentCall> _calls = new();
 
-        public TokenCheckOverrideUserManager(IUserStore<ApplicationUser> store, bool tokenIsValid)
-            : base(
-                store,
-                Microsoft.Extensions.Options.Options.Create(new IdentityOptions()),
-                new PasswordHasher<ApplicationUser>(),
-                Array.Empty<IUserValidator<ApplicationUser>>(),
-                Array.Empty<IPasswordValidator<ApplicationUser>>(),
-                new UpperInvariantLookupNormalizer(),
-                new IdentityErrorDescriber(),
-                Mock.Of<IServiceProvider>(),
-                Mock.Of<ILogger<UserManager<ApplicationUser>>>())
+        public EnableAuthenticatorFakeEnrollment(AuthenticatorEnrollmentResult result) => _result = result;
+
+        public IReadOnlyList<EnableAuthenticatorEnrollmentCall> Calls => _calls;
+
+        public Task<AuthenticatorEnrollmentResult> EnableAsync(ApplicationUser user, CancellationToken cancellationToken = default)
         {
-            _tokenIsValid = tokenIsValid;
+            _calls.Add(new EnableAuthenticatorEnrollmentCall(user.Id, user.TwoFactorEnabled, user.SecurityStamp));
+            return Task.FromResult(_result);
         }
-
-        public override Task<bool> VerifyTwoFactorTokenAsync(ApplicationUser user, string tokenProvider, string token)
-            => Task.FromResult(_tokenIsValid);
     }
 
-    // Stages changes like the Entity Framework store and commits them only when UpdateAsync succeeds,
-    // so the Persisted* members show what a database would hold after the request.
-    private sealed class RecordingUserStore :
-        IUserStore<ApplicationUser>,
-        IUserTwoFactorStore<ApplicationUser>,
-        IUserAuthenticatorKeyStore<ApplicationUser>,
-        IUserTwoFactorRecoveryCodeStore<ApplicationUser>,
-        IUserSecurityStampStore<ApplicationUser>
-    {
-        private readonly string _userId;
-        private readonly string _email;
-        private string? _stagedAuthenticatorKey;
-        private IReadOnlyList<string>? _stagedRecoveryCodes;
-
-        public RecordingUserStore(string userId, string email, string authenticatorKey, bool twoFactorEnabled, IReadOnlyList<string> recoveryCodes)
-        {
-            _userId = userId;
-            _email = email;
-            PersistedAuthenticatorKey = authenticatorKey;
-            PersistedTwoFactorEnabled = twoFactorEnabled;
-            PersistedRecoveryCodes = recoveryCodes;
-            PersistedSecurityStamp = "initial-stamp";
-        }
-
-        public bool PersistedTwoFactorEnabled { get; private set; }
-        public IReadOnlyList<string> PersistedRecoveryCodes { get; private set; }
-        public string PersistedAuthenticatorKey { get; private set; }
-        public string? PersistedSecurityStamp { get; private set; }
-        public bool FailSave { get; set; }
-
-        public Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken cancellationToken)
-        {
-            // Only the save that carries recovery codes fails, so a separate earlier save of the
-            // flag would succeed and show up in the persisted state the tests assert on.
-            if (FailSave && _stagedRecoveryCodes != null)
-            {
-                _stagedAuthenticatorKey = null;
-                _stagedRecoveryCodes = null;
-                return Task.FromResult(IdentityResult.Failed(new IdentityError { Description = "save failed" }));
-            }
-
-            PersistedTwoFactorEnabled = user.TwoFactorEnabled;
-            PersistedSecurityStamp = user.SecurityStamp;
-            PersistedAuthenticatorKey = _stagedAuthenticatorKey ?? PersistedAuthenticatorKey;
-            PersistedRecoveryCodes = _stagedRecoveryCodes ?? PersistedRecoveryCodes;
-            _stagedAuthenticatorKey = null;
-            _stagedRecoveryCodes = null;
-            return Task.FromResult(IdentityResult.Success);
-        }
-
-        public Task<ApplicationUser?> FindByIdAsync(string userId, CancellationToken cancellationToken)
-        {
-            ApplicationUser? user = userId == _userId
-                ? new ApplicationUser
-                {
-                    Id = _userId,
-                    UserName = _email,
-                    Email = _email,
-                    TwoFactorEnabled = PersistedTwoFactorEnabled,
-                    SecurityStamp = PersistedSecurityStamp
-                }
-                : null;
-            return Task.FromResult(user);
-        }
-
-        public Task<ApplicationUser?> FindByNameAsync(string normalizedUserName, CancellationToken cancellationToken)
-            => Task.FromResult<ApplicationUser?>(null);
-
-        public Task<string> GetUserIdAsync(ApplicationUser user, CancellationToken cancellationToken) => Task.FromResult(user.Id);
-        public Task<string?> GetUserNameAsync(ApplicationUser user, CancellationToken cancellationToken) => Task.FromResult(user.UserName);
-
-        public Task SetUserNameAsync(ApplicationUser user, string? userName, CancellationToken cancellationToken)
-        {
-            user.UserName = userName;
-            return Task.CompletedTask;
-        }
-
-        public Task<string?> GetNormalizedUserNameAsync(ApplicationUser user, CancellationToken cancellationToken) => Task.FromResult(user.NormalizedUserName);
-
-        public Task SetNormalizedUserNameAsync(ApplicationUser user, string? normalizedName, CancellationToken cancellationToken)
-        {
-            user.NormalizedUserName = normalizedName;
-            return Task.CompletedTask;
-        }
-
-        public Task<IdentityResult> CreateAsync(ApplicationUser user, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<IdentityResult> DeleteAsync(ApplicationUser user, CancellationToken cancellationToken) => throw new NotSupportedException();
-
-        public Task SetTwoFactorEnabledAsync(ApplicationUser user, bool enabled, CancellationToken cancellationToken)
-        {
-            user.TwoFactorEnabled = enabled;
-            return Task.CompletedTask;
-        }
-
-        public Task<bool> GetTwoFactorEnabledAsync(ApplicationUser user, CancellationToken cancellationToken) => Task.FromResult(user.TwoFactorEnabled);
-
-        public Task SetAuthenticatorKeyAsync(ApplicationUser user, string key, CancellationToken cancellationToken)
-        {
-            _stagedAuthenticatorKey = key;
-            return Task.CompletedTask;
-        }
-
-        public Task<string?> GetAuthenticatorKeyAsync(ApplicationUser user, CancellationToken cancellationToken)
-            => Task.FromResult<string?>(_stagedAuthenticatorKey ?? PersistedAuthenticatorKey);
-
-        public Task ReplaceCodesAsync(ApplicationUser user, IEnumerable<string> recoveryCodes, CancellationToken cancellationToken)
-        {
-            _stagedRecoveryCodes = recoveryCodes.ToArray();
-            return Task.CompletedTask;
-        }
-
-        public Task<bool> RedeemCodeAsync(ApplicationUser user, string code, CancellationToken cancellationToken) => throw new NotSupportedException();
-
-        public Task<int> CountCodesAsync(ApplicationUser user, CancellationToken cancellationToken)
-            => Task.FromResult(PersistedRecoveryCodes.Count);
-
-        public Task SetSecurityStampAsync(ApplicationUser user, string stamp, CancellationToken cancellationToken)
-        {
-            user.SecurityStamp = stamp;
-            return Task.CompletedTask;
-        }
-
-        public Task<string?> GetSecurityStampAsync(ApplicationUser user, CancellationToken cancellationToken) => Task.FromResult(user.SecurityStamp);
-
-        public void Dispose()
-        {
-        }
-    }
+    private sealed record EnableAuthenticatorEnrollmentCall(string UserId, bool TwoFactorEnabled, string? SecurityStamp);
 }

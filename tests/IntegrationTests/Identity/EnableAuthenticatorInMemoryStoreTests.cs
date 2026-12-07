@@ -74,8 +74,9 @@ public sealed class EnableAuthenticatorInMemoryStoreTests : IDisposable
     private async Task<Web.Controllers.ManageController> RunSetupWithConcurrentAccountEditAsync()
     {
         await using var scope = _services.CreateAsyncScope();
-        var store = new ConcurrentAccountEditUserStore(ResolveContext(scope), () => _services.CreateAsyncScope());
-        var controller = CreateController(CreateUserManager(store), _userId);
+        var context = ResolveContext(scope);
+        var store = new ConcurrentAccountEditUserStore(context, () => _services.CreateAsyncScope());
+        var controller = CreateController(CreateUserManager(store), context, _userId);
 
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 

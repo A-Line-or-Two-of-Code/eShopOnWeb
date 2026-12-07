@@ -30,8 +30,9 @@ internal static class AuthenticatorSetupTestHarness
     public static UserManager<ApplicationUser> CreateUserManager(IUserStore<ApplicationUser> store) =>
         new AcceptingAuthenticatorCodeUserManager(store);
 
-    // One controller models one browser request for the signed-in account.
-    public static ManageController CreateController(UserManager<ApplicationUser> userManager, string userId)
+    // One controller models one browser request for the signed-in account. The context must be the one
+    // the user manager's store saves through, as it is for one request in the app.
+    public static ManageController CreateController(UserManager<ApplicationUser> userManager, AppIdentityDbContext context, string userId)
     {
         var signInManager = new Mock<SignInManager<ApplicationUser>>(
             userManager,
@@ -52,7 +53,8 @@ internal static class AuthenticatorSetupTestHarness
             signInManager.Object,
             Mock.Of<IEmailSender>(),
             Mock.Of<IAppLogger<ManageController>>(),
-            UrlEncoder.Default)
+            UrlEncoder.Default,
+            new IdentityAuthenticatorEnrollment(userManager, context))
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext },
             TempData = new TempDataDictionary(httpContext, Mock.Of<ITempDataProvider>())

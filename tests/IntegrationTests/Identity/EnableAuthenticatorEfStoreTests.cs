@@ -45,7 +45,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext();
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), context, UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
@@ -70,7 +70,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext(new ConcurrentAccountEditInterceptor(UserId));
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), context, UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         Assert.IsType<ViewResult>(result);

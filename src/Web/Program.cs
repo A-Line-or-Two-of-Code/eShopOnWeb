@@ -49,6 +49,7 @@ var administrator = AdministratorProvisioning.Resolve(
 builder.Services.AddSingleton(new JwtSigningKey(JwtSigningKey.Resolve(
     builder.Configuration[JwtSigningKey.ConfigurationKey], builder.Environment.EnvironmentName)));
 builder.Services.AddScoped<ITokenClaimsService, IdentityTokenClaimService>();
+builder.Services.AddScoped<IAuthenticatorEnrollment, IdentityAuthenticatorEnrollment>();
 
 builder.Services.AddCoreServices(builder.Configuration);
 builder.Services.AddWebServices(builder.Configuration);
