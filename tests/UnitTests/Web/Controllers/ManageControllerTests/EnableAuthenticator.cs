@@ -193,7 +193,9 @@ public class EnableAuthenticator
 
         public Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken cancellationToken)
         {
-            if (FailSave)
+            // Only the save that carries recovery codes fails, so a separate earlier save of the
+            // flag would succeed and show up in the persisted state the tests assert on.
+            if (FailSave && _stagedRecoveryCodes != null)
             {
                 _stagedAuthenticatorKey = null;
                 _stagedRecoveryCodes = null;
