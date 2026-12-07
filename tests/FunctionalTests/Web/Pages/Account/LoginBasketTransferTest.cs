@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.eShopWeb.FunctionalTests.Web.Pages.Basket;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Microsoft.eShopWeb.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,8 +15,6 @@ namespace Microsoft.eShopWeb.FunctionalTests.Web.Pages.Account;
 [Collection("Sequential")]
 public class LoginBasketTransferTest : IClassFixture<TestApplication>
 {
-    private const string DemoUserEmail = "demouser@microsoft.com";
-    private const string DemoUserPassword = "Pass@word1";
     private const int TransferredCatalogItemId = 2;
 
     private readonly TestApplication _factory;
@@ -30,22 +29,87 @@ public class LoginBasketTransferTest : IClassFixture<TestApplication>
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-        var addItemResponse = await PostAnonymousBasketItemForTransferTestAsync(client, TransferredCatalogItemId);
+        var addItemResponse = await LoginBasketTransferRequests.PostAnonymousBasketItemAsync(client, TransferredCatalogItemId);
         Assert.Equal(HttpStatusCode.Redirect, addItemResponse.StatusCode);
-        var anonymousBuyerId = GetSetCookieValue(addItemResponse, Constants.BASKET_COOKIENAME);
+        var anonymousBuyerId = LoginBasketTransferRequests.GetSetCookieValue(addItemResponse, Constants.BASKET_COOKIENAME);
         Assert.False(string.IsNullOrEmpty(anonymousBuyerId));
-        var quantityBeforeSignIn = GetBasketQuantity(DemoUserEmail, TransferredCatalogItemId);
+        var quantityBeforeSignIn = LoginBasketTransferRequests.GetBasketQuantity(_factory.Services,
+            LoginBasketTransferRequests.DemoUserEmail, TransferredCatalogItemId);
 
-        var loginResponse = await PostLoginForTransferTestAsync(client);
+        var loginResponse = await LoginBasketTransferRequests.PostLoginAsync(client);
 
         Assert.Equal(HttpStatusCode.Redirect, loginResponse.StatusCode);
         Assert.Equal("/", loginResponse.Headers.Location?.OriginalString);
         Assert.True(DeletesCookie(loginResponse, Constants.BASKET_COOKIENAME));
-        Assert.Equal(quantityBeforeSignIn + 1, GetBasketQuantity(DemoUserEmail, TransferredCatalogItemId));
+        Assert.Equal(quantityBeforeSignIn + 1, LoginBasketTransferRequests.GetBasketQuantity(_factory.Services,
+            LoginBasketTransferRequests.DemoUserEmail, TransferredCatalogItemId));
         Assert.False(BasketExists(anonymousBuyerId));
     }
 
-    private static async Task<HttpResponseMessage> PostAnonymousBasketItemForTransferTestAsync(HttpClient client, int catalogItemId)
+    /// <summary>A deleted cookie is sent back empty with an expiry date in the past.</summary>
+    private static bool DeletesCookie(HttpResponseMessage response, string cookieName) =>
+        LoginBasketTransferRequests.GetSetCookieHeaders(response).Any(value =>
+            value.StartsWith(cookieName + "=;", StringComparison.Ordinal)
+            && value.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase));
+
+    private bool BasketExists(string buyerId)
+    {
+        using var scope = _factory.Services.CreateScope();
+        return scope.ServiceProvider.GetRequiredService<CatalogContext>().Baskets
+            .Any(basket => basket.BuyerId == buyerId);
+    }
+}
+
+/// <summary>
+/// Sign-in with an anonymous basket under the app's UseOnlyInMemoryDatabase catalog
+/// registration, whose database cannot run the transaction the basket move needs.
+/// </summary>
+[Collection("Sequential")]
+public class LoginInMemoryTest : IClassFixture<CheckoutInMemoryTest.InMemoryCatalogTestApplication>
+{
+    private const int KeptCatalogItemId = 2;
+
+    private readonly CheckoutInMemoryTest.InMemoryCatalogTestApplication _factory;
+
+    public LoginInMemoryTest(CheckoutInMemoryTest.InMemoryCatalogTestApplication factory)
+    {
+        _factory = factory;
+    }
+
+    [Fact]
+    public async Task InMemorySignInSucceedsAndKeepsTheAnonymousBasketAndCookie()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        var addItemResponse = await LoginBasketTransferRequests.PostAnonymousBasketItemAsync(client, KeptCatalogItemId);
+        Assert.Equal(HttpStatusCode.Redirect, addItemResponse.StatusCode);
+        var anonymousBuyerId = LoginBasketTransferRequests.GetSetCookieValue(addItemResponse, Constants.BASKET_COOKIENAME);
+        Assert.False(string.IsNullOrEmpty(anonymousBuyerId));
+        var userQuantityBeforeSignIn = LoginBasketTransferRequests.GetBasketQuantity(_factory.Services,
+            LoginBasketTransferRequests.DemoUserEmail, KeptCatalogItemId);
+
+        var loginResponse = await LoginBasketTransferRequests.PostLoginAsync(client);
+
+        Assert.Equal(HttpStatusCode.Redirect, loginResponse.StatusCode);
+        Assert.Equal("/", loginResponse.Headers.Location?.OriginalString);
+        Assert.DoesNotContain(LoginBasketTransferRequests.GetSetCookieHeaders(loginResponse),
+            value => value.StartsWith(Constants.BASKET_COOKIENAME + "=", StringComparison.Ordinal));
+        Assert.Equal(1, LoginBasketTransferRequests.GetBasketQuantity(_factory.Services, anonymousBuyerId, KeptCatalogItemId));
+        Assert.Equal(userQuantityBeforeSignIn, LoginBasketTransferRequests.GetBasketQuantity(_factory.Services,
+            LoginBasketTransferRequests.DemoUserEmail, KeptCatalogItemId));
+    }
+}
+
+/// <summary>
+/// The requests and reads both sign-in tests share. Each returns the response unfollowed, so
+/// a test can read the redirect and the cookies it sets.
+/// </summary>
+internal static class LoginBasketTransferRequests
+{
+    public const string DemoUserEmail = "demouser@microsoft.com";
+    private const string DemoUserPassword = "Pass@word1";
+
+    public static async Task<HttpResponseMessage> PostAnonymousBasketItemAsync(HttpClient client, int catalogItemId)
     {
         var homePage = await client.GetStringAsync("/");
         var addItemForm = new List<KeyValuePair<string, string>>
@@ -57,7 +121,7 @@ public class LoginBasketTransferTest : IClassFixture<TestApplication>
         return await client.PostAsync("/basket/index", new FormUrlEncodedContent(addItemForm));
     }
 
-    private static async Task<HttpResponseMessage> PostLoginForTransferTestAsync(HttpClient client)
+    public static async Task<HttpResponseMessage> PostLoginAsync(HttpClient client)
     {
         var loginPage = await client.GetStringAsync("/Identity/Account/Login");
         var loginForm = new List<KeyValuePair<string, string>>
@@ -69,36 +133,23 @@ public class LoginBasketTransferTest : IClassFixture<TestApplication>
         return await client.PostAsync("/Identity/Account/Login", new FormUrlEncodedContent(loginForm));
     }
 
-    private static IEnumerable<string> GetSetCookieHeaders(HttpResponseMessage response) =>
+    public static IEnumerable<string> GetSetCookieHeaders(HttpResponseMessage response) =>
         response.Headers.TryGetValues("Set-Cookie", out var values) ? values : Enumerable.Empty<string>();
 
-    private static string GetSetCookieValue(HttpResponseMessage response, string cookieName)
+    public static string GetSetCookieValue(HttpResponseMessage response, string cookieName)
     {
         var prefix = cookieName + "=";
         var header = GetSetCookieHeaders(response).Single(value => value.StartsWith(prefix, StringComparison.Ordinal));
         return header.Substring(prefix.Length).Split(';')[0];
     }
 
-    /// <summary>A deleted cookie is sent back empty with an expiry date in the past.</summary>
-    private static bool DeletesCookie(HttpResponseMessage response, string cookieName) =>
-        GetSetCookieHeaders(response).Any(value =>
-            value.StartsWith(cookieName + "=;", StringComparison.Ordinal)
-            && value.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase));
-
-    private int GetBasketQuantity(string buyerId, int catalogItemId)
+    public static int GetBasketQuantity(IServiceProvider services, string buyerId, int catalogItemId)
     {
-        using var scope = _factory.Services.CreateScope();
+        using var scope = services.CreateScope();
         return scope.ServiceProvider.GetRequiredService<CatalogContext>().Baskets
             .Where(basket => basket.BuyerId == buyerId)
             .SelectMany(basket => basket.Items)
             .Where(item => item.CatalogItemId == catalogItemId)
             .Sum(item => item.Quantity);
-    }
-
-    private bool BasketExists(string buyerId)
-    {
-        using var scope = _factory.Services.CreateScope();
-        return scope.ServiceProvider.GetRequiredService<CatalogContext>().Baskets
-            .Any(basket => basket.BuyerId == buyerId);
     }
 }

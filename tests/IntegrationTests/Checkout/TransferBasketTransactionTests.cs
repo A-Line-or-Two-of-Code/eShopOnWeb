@@ -34,12 +34,7 @@ public class TransferBasketTransactionTests
         await database.SeedBasketAsync(UserBuyerId, (shirtId, 19.49m, 3));
         await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 2));
 
-        await using (var failingContext = database.CreateContext(new FailBasketDeleteInterceptor()))
-        {
-            var basketService = CreateTransferBasketService(failingContext);
-            await Assert.ThrowsAsync<InjectedCheckoutFailureException>(
-                () => basketService.TransferBasketAsync(AnonymousBuyerId, UserBuyerId));
-        }
+        await TransferWithFailingAnonymousBasketDeleteAsync(database);
 
         await using var verifyContext = database.CreateContext();
         var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
@@ -59,12 +54,7 @@ public class TransferBasketTransactionTests
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
         await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 2));
 
-        await using (var failingContext = database.CreateContext(new FailBasketDeleteInterceptor()))
-        {
-            var basketService = CreateTransferBasketService(failingContext);
-            await Assert.ThrowsAsync<InjectedCheckoutFailureException>(
-                () => basketService.TransferBasketAsync(AnonymousBuyerId, UserBuyerId));
-        }
+        await TransferWithFailingAnonymousBasketDeleteAsync(database);
 
         await using var verifyContext = database.CreateContext();
         Assert.Null(await LoadTransferBasketAsync(verifyContext, UserBuyerId));
@@ -82,17 +72,9 @@ public class TransferBasketTransactionTests
         await database.SeedBasketAsync(UserBuyerId);
         await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 2));
 
-        await using (var failingContext = database.CreateContext(new FailBasketDeleteInterceptor()))
-        {
-            var basketService = CreateTransferBasketService(failingContext);
-            await Assert.ThrowsAsync<InjectedCheckoutFailureException>(
-                () => basketService.TransferBasketAsync(AnonymousBuyerId, UserBuyerId));
-        }
+        await TransferWithFailingAnonymousBasketDeleteAsync(database);
 
-        await using (var retryContext = database.CreateContext())
-        {
-            await CreateTransferBasketService(retryContext).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
-        }
+        await TransferOnNewContextAsync(database);
 
         await using var verifyContext = database.CreateContext();
         var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
@@ -111,10 +93,7 @@ public class TransferBasketTransactionTests
         await database.SeedBasketAsync(UserBuyerId, (mugId, 8.50m, 4), (shirtId, 19.49m, 3));
         await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 1));
 
-        await using (var transferContext = database.CreateContext())
-        {
-            await CreateTransferBasketService(transferContext).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
-        }
+        await TransferOnNewContextAsync(database);
 
         await using var verifyContext = database.CreateContext();
         var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
@@ -131,10 +110,7 @@ public class TransferBasketTransactionTests
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
         await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 2));
 
-        await using (var transferContext = database.CreateContext())
-        {
-            await CreateTransferBasketService(transferContext).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
-        }
+        await TransferOnNewContextAsync(database);
 
         await using var verifyContext = database.CreateContext();
         var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
@@ -219,6 +195,19 @@ public class TransferBasketTransactionTests
             }
             return result;
         }
+    }
+
+    private static async Task TransferWithFailingAnonymousBasketDeleteAsync(SqliteCheckoutDatabase database)
+    {
+        await using var failingContext = database.CreateContext(new FailBasketDeleteInterceptor());
+        await Assert.ThrowsAsync<InjectedCheckoutFailureException>(
+            () => CreateTransferBasketService(failingContext).TransferBasketAsync(AnonymousBuyerId, UserBuyerId));
+    }
+
+    private static async Task TransferOnNewContextAsync(SqliteCheckoutDatabase database)
+    {
+        await using var context = database.CreateContext();
+        await CreateTransferBasketService(context).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
     }
 
     private static BasketService CreateTransferBasketService(CatalogContext context) =>
