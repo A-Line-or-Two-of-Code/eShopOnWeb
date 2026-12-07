@@ -17,7 +17,8 @@
 #    trust that authority on the host instead of turning the check off.
 #  - ESHOP_ADMIN_EMAIL is unused in that database, or already belongs to an administrator.
 # This command sets only the identity database. CatalogConnection keeps its LocalDB default, so the app
-# starts and you can sign in, but catalog pages fail until you also set ConnectionStrings__CatalogConnection.
+# starts and creates the administrator, but once you sign in every page fails (the page header reads your
+# basket from the catalog database) until you also set ConnectionStrings__CatalogConnection.
 # Inside the container, "localhost" is the container itself, so use a host name the container can reach.
 # If SQL Server runs in another container, put both on a private Docker network: add --network <network>
 # to docker run, use the SQL Server container's name as <host>, and do not publish its port.
