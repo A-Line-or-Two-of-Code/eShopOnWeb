@@ -60,6 +60,8 @@ public class ResetAuthenticator
         Assert.NotNull(entry);
         Assert.NotNull(stampBefore);
         var message = Assert.Single(entry.Errors).ErrorMessage;
+        Assert.Contains("authenticator key could not be reset", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("try again", message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(OldAuthenticatorKey, message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(stampBefore, message);
         Assert.DoesNotContain("save failed", message, StringComparison.OrdinalIgnoreCase);

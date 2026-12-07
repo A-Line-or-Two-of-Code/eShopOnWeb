@@ -61,6 +61,37 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ConflictingResetSaveDoesNotInsertAKey()
+    {
+        await using (var seedScope = _services.CreateAsyncScope())
+        {
+            using var userManager = CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(seedScope)));
+            var email = $"{_userId}@example.com";
+            var user = new ApplicationUser { Id = _userId, UserName = email, Email = email };
+            Assert.True((await userManager.CreateAsync(user)).Succeeded);
+            Assert.True((await userManager.SetTwoFactorEnabledAsync(user, true)).Succeeded);
+        }
+
+        var before = await ReadSavedAccountAsync();
+        Assert.Null(before.Key);
+
+        IActionResult result;
+        await using (var scope = _services.CreateAsyncScope())
+        {
+            var store = new ConcurrentAccountEditUserStore(GetIdentityContext(scope), () => _services.CreateAsyncScope());
+            result = await CreateController(CreateUserManager(store), _userId).ResetAuthenticator();
+        }
+
+        var view = Assert.IsType<ViewResult>(result);
+        Assert.Equal(nameof(ManageController.ResetAuthenticator), view.ViewName);
+
+        var saved = await ReadSavedAccountAsync();
+        Assert.True(saved.TwoFactorEnabled);
+        Assert.Null(saved.Key);
+        Assert.Equal(before.Stamp, saved.Stamp);
+    }
+
+    [Fact]
     public async Task SuccessfulResetSavesFlagOffNewKeyAndNewStamp()
     {
         var before = await SeedTwoFactorUserAsync();

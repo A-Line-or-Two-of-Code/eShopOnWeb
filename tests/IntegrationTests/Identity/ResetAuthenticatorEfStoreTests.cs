@@ -1,7 +1,6 @@
 #nullable enable
 
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -52,7 +51,9 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
     {
         var before = await SeedTwoFactorUserAsync();
 
-        var result = await ResetWithInterceptorAsync(new RejectUserTokenWriteInterceptor());
+        await RejectUserTokenWritesInDatabaseAsync();
+
+        var result = await ResetWithInterceptorAsync();
 
         var view = Assert.IsType<ViewResult>(result.Action);
         Assert.Equal(nameof(ManageController.ResetAuthenticator), view.ViewName);
@@ -126,21 +127,15 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
         return (await readManager.GetAuthenticatorKeyAsync(saved), saved.SecurityStamp);
     }
 
-    // Rejects a save that writes a user token with a non-concurrency write error, which the Identity
-    // store does not turn into a failed result, as a read-only database would.
-    private sealed class RejectUserTokenWriteInterceptor : SaveChangesInterceptor
+    // Makes SQLite itself abort any write to a user token, a non-concurrency error that the Identity
+    // store does not turn into a failed result, as a read-only database would. The account row is
+    // written in the same save, so this shows the database rolls the whole save back.
+    private async Task RejectUserTokenWritesInDatabaseAsync()
     {
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (eventData.Context != null && StagesUserToken(eventData.Context.ChangeTracker))
-            {
-                throw new DbUpdateException("The database rejected the write.");
-            }
-
-            return ValueTask.FromResult(result);
-        }
+        using var context = CreateContext();
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectResetTokenInsert BEFORE INSERT ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectResetTokenUpdate BEFORE UPDATE ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
     }
 }

@@ -480,6 +480,7 @@ public class ManageController : Controller
         user.TwoFactorEnabled = false;
 
         bool saved;
+        string failureKind = "failed result";
         try
         {
             saved = (await _userManager.ResetAuthenticatorKeyAsync(user)).Succeeded;
@@ -488,7 +489,7 @@ public class ManageController : Controller
         {
             // The Identity store turns only concurrency conflicts into a failed result; other rejected
             // writes throw. A relational save runs in one transaction, so nothing was stored.
-            _logger.LogWarning("Resetting the authenticator key threw {ExceptionType} for user with ID {UserId}.", exception.GetType().Name, user.Id);
+            failureKind = exception.GetType().Name;
             saved = false;
         }
 
@@ -498,7 +499,7 @@ public class ManageController : Controller
             // path must make no further save in the request; the request scope discards the pending key.
             user.TwoFactorEnabled = wasTwoFactorEnabled;
             user.SecurityStamp = previousSecurityStamp;
-            _logger.LogWarning("Resetting the authenticator key failed for user with ID {UserId}; account left unchanged.", user.Id);
+            _logger.LogWarning("Saving the authenticator key reset failed ({FailureKind}) for user with ID {UserId}.", failureKind, user.Id);
             ModelState.AddModelError(string.Empty, "Your authenticator key could not be reset. Please try again.");
             return View(nameof(ResetAuthenticator));
         }
