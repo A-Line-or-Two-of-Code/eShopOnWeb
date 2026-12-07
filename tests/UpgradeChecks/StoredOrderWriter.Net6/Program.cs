@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -110,9 +111,19 @@ public static class Program
             Console.Error.WriteLine($"Could not create database '{databaseName}'; it is not this run's to use or drop. {exception.Message}");
             return 1;
         }
-        var databaseGuid = await FindDatabaseGuidAsync(connectionString, databaseName)
-            ?? throw new InvalidOperationException($"Database '{databaseName}' was created but its database_guid could not be read.");
-        await File.WriteAllTextAsync(OwnershipMarkerPath(manifestPath), $"{databaseName}{Environment.NewLine}{databaseGuid}");
+        try
+        {
+            var databaseGuid = await FindDatabaseGuidAsync(connectionString, databaseName)
+                ?? throw new InvalidOperationException($"Database '{databaseName}' was created but its database_guid could not be read.");
+            await File.WriteAllTextAsync(OwnershipMarkerPath(manifestPath), $"{databaseName}{Environment.NewLine}{databaseGuid}");
+        }
+        catch
+        {
+            // Without a marker the script's cleanup leaves the database alone, so the database this
+            // process just created is dropped here before the failure is reported.
+            await context.Database.EnsureDeletedAsync();
+            throw;
+        }
 
         await context.Database.MigrateAsync();
 
@@ -151,17 +162,11 @@ public static class Program
             return 1;
         }
 
-        // A name can be reused, on another server or after a drop and re-create; the database_guid
-        // SQL Server assigned at creation cannot, so it is what proves this is the database we created.
-        var currentDatabaseGuid = await FindDatabaseGuidAsync(connectionString, databaseName);
-        if (currentDatabaseGuid != ownedDatabaseGuid)
+        if (!await DropIfOwnedAsync(connectionString, databaseName, ownedDatabaseGuid))
         {
-            Console.Error.WriteLine($"'{databaseName}' on this server is not the database this run created (database_guid {currentDatabaseGuid?.ToString() ?? "none"}, expected {ownedDatabaseGuid}); nothing was dropped.");
+            Console.Error.WriteLine($"'{databaseName}' on this server is not the database this run created (database_guid {ownedDatabaseGuid}); nothing was dropped.");
             return 1;
         }
-
-        await using var context = NewContext(connectionString);
-        await context.Database.EnsureDeletedAsync();
         File.Delete(markerPath);
 
         Console.WriteLine($"Dropped database '{databaseName}'.");
@@ -181,6 +186,28 @@ public static class Program
         return await command.ExecuteScalarAsync() is Guid databaseGuid ? databaseGuid : null;
     }
 
+    // A name can be reused, on another server or after a drop and re-create; the database_guid SQL
+    // Server assigned at creation cannot. The guid check and the DROP run in one server-side batch,
+    // so no client round trip separates the identity check from the deletion.
+    private static async Task<bool> DropIfOwnedAsync(string connectionString, string databaseName, Guid ownedDatabaseGuid)
+    {
+        await using var connection = new SqlConnection(MasterConnectionString(connectionString));
+        await connection.OpenAsync();
+        await using var command = new SqlCommand(
+            @"IF EXISTS (SELECT 1 FROM sys.database_recovery_status
+                         WHERE database_id = DB_ID(@databaseName) AND database_guid = @databaseGuid)
+              BEGIN
+                  EXEC (N'DROP DATABASE ' + QUOTENAME(@databaseName));
+                  SELECT 1;
+              END
+              ELSE
+                  SELECT 0;",
+            connection);
+        command.Parameters.AddWithValue("@databaseName", databaseName);
+        command.Parameters.AddWithValue("@databaseGuid", ownedDatabaseGuid);
+        return await command.ExecuteScalarAsync() is 1;
+    }
+
     private static string MasterConnectionString(string connectionString) =>
         new SqlConnectionStringBuilder(connectionString) { InitialCatalog = "master" }.ConnectionString;
 
@@ -188,21 +215,31 @@ public static class Program
     private static async Task<bool> WaitForServerAsync(string connectionString)
     {
         var masterConnectionString = MasterConnectionString(connectionString);
-        var deadline = DateTime.UtcNow + ServerWaitLimit;
+        // One deadline covers each login attempt as well as the pauses between them, so a server
+        // that accepts TCP but never completes a login cannot hold the writer past the limit.
+        using var deadline = new CancellationTokenSource(ServerWaitLimit);
         while (true)
         {
             try
             {
                 await using var connection = new SqlConnection(masterConnectionString);
-                await connection.OpenAsync();
+                await connection.OpenAsync(deadline.Token);
                 return true;
             }
-            catch (SqlException exception) when (DateTime.UtcNow < deadline)
+            catch (SqlException exception)
             {
                 Console.WriteLine($"Waiting for SQL Server: {exception.Message}");
-                await Task.Delay(ServerRetryDelay);
             }
-            catch (SqlException)
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+
+            try
+            {
+                await Task.Delay(ServerRetryDelay, deadline.Token);
+            }
+            catch (OperationCanceledException)
             {
                 return false;
             }

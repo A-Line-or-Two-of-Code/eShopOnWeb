@@ -3,32 +3,34 @@
 # describe_reader_result_problem <results.trx> <test name>
 # Prints why the TRX results file does not show exactly one run of the named test that passed,
 # or nothing when it does. "dotnet test" exits 0 when the test is skipped or the filter matches
-# nothing, so this check, not that exit code, decides whether the reader really ran.
+# nothing, so this check, beside that exit code, decides whether the reader really ran. The file
+# is parsed as XML, so a report cut off after a passing result is rejected rather than read.
 describe_reader_result_problem() {
-    results_file=$1
-    expected_test_name=$2
-    if [ ! -f "$results_file" ]; then
-        echo "no test results file was written."
-        return
-    fi
-    results=$(grep -o '<UnitTestResult [^>]*>' "$results_file" || true)
-    result_count=$(printf '%s' "$results" | grep -c 'UnitTestResult' || true)
-    if [ "$result_count" -ne 1 ]; then
-        echo "expected exactly one test result, found $result_count; the filter must select only $expected_test_name."
-        return
-    fi
-    case $results in
-        *"$expected_test_name\""*) ;;
-        *)
-            echo "the one test result is not $expected_test_name."
-            return
-            ;;
-    esac
-    case $results in
-        *'outcome="Passed"'*) ;;
-        *)
-            echo "$expected_test_name did not pass: $(printf '%s' "$results" | grep -o 'outcome="[^"]*"')."
-            return
-            ;;
-    esac
+    python3 - "$1" "$2" <<'PY'
+import os
+import sys
+import xml.etree.ElementTree as ElementTree
+
+results_file, expected_test_name = sys.argv[1], sys.argv[2]
+if not os.path.isfile(results_file):
+    print("no test results file was written.")
+    sys.exit()
+try:
+    root = ElementTree.parse(results_file).getroot()
+except ElementTree.ParseError as error:
+    print(f"the test results file is not complete XML: {error}.")
+    sys.exit()
+
+results = [element for element in root.iter() if element.tag.rsplit("}", 1)[-1] == "UnitTestResult"]
+if len(results) != 1:
+    print(f"expected exactly one test result, found {len(results)}; the filter must select only {expected_test_name}.")
+    sys.exit()
+test_name = results[0].get("testName", "")
+if test_name != expected_test_name and not test_name.endswith("." + expected_test_name):
+    print(f"the one test result is not {expected_test_name}.")
+    sys.exit()
+outcome = results[0].get("outcome")
+if outcome != "Passed":
+    print(f'{expected_test_name} did not pass: outcome="{outcome}".')
+PY
 }

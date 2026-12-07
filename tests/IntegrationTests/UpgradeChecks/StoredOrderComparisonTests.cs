@@ -171,6 +171,16 @@ public class StoredOrderComparisonTests
         Assert.Empty(StoredOrderComparison.FindMismatches(RecordedOrders, reloaded));
     }
 
+    [Fact]
+    public void ManifestWithNoRecordedOrdersIsReportedInsteadOfPassing()
+    {
+        var mismatch = Assert.Single(StoredOrderComparison.FindMismatches(
+            new List<RecordedOrder>(),
+            new Dictionary<int, ReloadedOrder?>()));
+
+        Assert.Contains("no orders", mismatch);
+    }
+
     private static Dictionary<int, ReloadedOrder?> ReloadedAsRecorded() =>
         RecordedOrders.ToDictionary(
             order => order.OrderId,

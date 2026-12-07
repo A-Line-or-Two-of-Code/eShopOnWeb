@@ -7,13 +7,15 @@
 # orders and compares every line with the manifest.
 #
 # Requires:
-#   ESHOP_UPGRADE_CHECK_SERVER  connection string to the SQL Server, without a database name and
-#                               with TrustServerCertificate=True (EF Core 10 needs it for a
-#                               self-signed server certificate).
-#   a .NET 6 runtime and the .NET 10 SDK.
+#   ESHOP_UPGRADE_CHECK_SERVER  connection string to the SQL Server, without a database name.
+#                               EF Core 10 validates the server certificate, so a throwaway local
+#                               container with a self-signed certificate needs
+#                               TrustServerCertificate=True; keep validation on for a server
+#                               whose certificate is trusted.
+#   a .NET 6 runtime, the .NET 10 SDK and python3 (to parse the test results file).
 #
-# Exits 0 only when the named reader test ran and passed, as reader-result-check.sh reads it
-# from the test results file.
+# Exits 0 only when "dotnet test" succeeded and reader-result-check.sh reads, from the complete
+# test results file, that the named reader test ran once and passed.
 # It drops only a database the writer proved it created (see the ownership marker in the writer).
 set -eu
 
@@ -36,6 +38,9 @@ fi
 if ! dotnet --list-runtimes 2>/dev/null | grep -q '^Microsoft\.NETCore\.App 6\.'; then
     not_run "no .NET 6 runtime (Microsoft.NETCore.App 6.x) is installed, so the orders cannot be written under .NET 6."
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+    not_run "python3 is not installed, so the test results file cannot be checked."
+fi
 
 # A database name of its own keeps the check away from the app's catalog and identity databases.
 database_name="eShopUpgradeCheck_$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
@@ -54,8 +59,10 @@ cleanup() {
     # database is not this run's, so nothing is dropped.
     if [ -f "$manifest_path.owned" ]; then
         if ! dotnet run --project "$writer_project" --configuration Release --no-build -- drop "$manifest_path"; then
-            echo "Could not drop database '$database_name'." >&2
+            # The marker is what lets a later drop prove ownership, so it is kept for a retry.
+            echo "Could not drop database '$database_name'. Its ownership marker is kept at $manifest_path.owned; retry with: dotnet run --project $writer_project -- drop $manifest_path" >&2
             [ "$status" -ne 0 ] || status=1
+            exit "$status"
         fi
     fi
     rm -rf "$work_dir"
@@ -70,13 +77,17 @@ dotnet run --project "$writer_project" --configuration Release --no-build -- wri
 
 echo "Reading orders under .NET 10."
 results_file="$work_dir/reader-results.trx"
-# The results file, not this exit code, decides the outcome; it is checked below either way.
+reader_status=0
 dotnet test "$reader_project" --configuration Release \
     --filter "$reader_test_filter" \
     --logger "trx;LogFileName=$(basename "$results_file")" \
-    --results-directory "$work_dir" || true
+    --results-directory "$work_dir" || reader_status=$?
 
+# "dotnet test" also exits 0 for a skip or an empty filter, so the results file is checked too.
 problem=$(describe_reader_result_problem "$results_file" "$reader_test_name")
+if [ "$reader_status" -ne 0 ]; then
+    problem="dotnet test exited with status $reader_status. ${problem}"
+fi
 if [ -n "$problem" ]; then
     echo "Stored order upgrade check FAILED: $problem" >&2
     exit 1

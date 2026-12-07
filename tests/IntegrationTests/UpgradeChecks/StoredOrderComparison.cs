@@ -14,6 +14,13 @@ public static class StoredOrderComparison
         IReadOnlyList<RecordedOrder> recorded,
         IReadOnlyDictionary<int, ReloadedOrder?> reloadedByOrderId)
     {
+        // With nothing recorded nothing is read back, and an empty comparison would pass without
+        // checking a single stored order.
+        if (recorded.Count == 0)
+        {
+            return new[] { "The manifest records no orders, so no stored order was checked." };
+        }
+
         var mismatches = new List<string>();
         foreach (var recordedOrder in recorded)
         {

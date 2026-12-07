@@ -28,7 +28,7 @@ write_trx() {
 
 # result_element <test name> <outcome>
 result_element() {
-    echo "<UnitTestResult executionId=\"1\" testId=\"2\" testName=\"Microsoft.eShopWeb.IntegrationTests.UpgradeChecks.$1\" computerName=\"ci\" duration=\"00:00:01\" outcome=\"$2\" testListId=\"3\">"
+    echo "<UnitTestResult executionId=\"1\" testId=\"2\" testName=\"Microsoft.eShopWeb.IntegrationTests.UpgradeChecks.$1\" computerName=\"ci\" duration=\"00:00:01\" outcome=\"$2\" testListId=\"3\" />"
 }
 
 # expect <case> <file> <expected problem fragment, or empty for no problem>
@@ -65,6 +65,10 @@ write_trx "$fixture_dir/other.trx" "$(result_element "StoredOrderComparisonTests
 expect "a different test" "$fixture_dir/other.trx" "is not $reader_test"
 
 expect "no results file" "$fixture_dir/missing.trx" "no test results file"
+
+# A report cut off right after the passing result's opening tag must not count as a pass.
+printf '<TestRun><Results><UnitTestResult testName="%s" outcome="Passed">\n' "$reader_test" > "$fixture_dir/truncated.trx"
+expect "truncated report" "$fixture_dir/truncated.trx" "not complete XML"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures reader result check case(s) failed." >&2
