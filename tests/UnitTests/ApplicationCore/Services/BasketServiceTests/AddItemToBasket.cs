@@ -21,7 +21,7 @@ public class AddItemToBasket
         basket.AddItem(1, It.IsAny<decimal>(), It.IsAny<int>());
         _mockBasketRepo.Setup(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default)).ReturnsAsync(basket);
 
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object, Mock.Of<IUnitOfWork>());
 
         await basketService.AddItemToBasket(basket.BuyerId, 1, 1.50m);
 
@@ -35,7 +35,7 @@ public class AddItemToBasket
         basket.AddItem(1, It.IsAny<decimal>(), It.IsAny<int>());
         _mockBasketRepo.Setup(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default)).ReturnsAsync(basket);
 
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object, Mock.Of<IUnitOfWork>());
 
         await basketService.AddItemToBasket(basket.BuyerId, 1, 1.50m);
 

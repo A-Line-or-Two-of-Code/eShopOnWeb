@@ -67,6 +67,8 @@ You can also run the samples in Docker (see below).
 
     The in-memory database cannot run transactions, so checkout is refused in this mode: the checkout page says that checkout is not available and leaves the basket unchanged. Checkout saves the order and removes the basket in one transaction, so that a failure partway cannot leave an order beside a basket that can be ordered again.
 
+    Signing in does not move the items of a basket you filled before signing in, because that move also needs a transaction. Sign-in still succeeds, and those items stay in the anonymous basket: sign out in the same browser to see them again.
+
 1. Ensure your connection strings in `appsettings.json` point to a local SQL Server instance.
 1. Ensure the tool EF was already installed. You can find some help [here](https://docs.microsoft.com/ef/core/miscellaneous/cli/dotnet)
 
