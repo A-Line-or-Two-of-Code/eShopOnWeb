@@ -1,9 +1,7 @@
 #nullable enable
 
 using System;
-using System.Data.Common;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -104,41 +102,5 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     {
         using var context = CreateContext();
         return await context.Users.Where(user => user.Id == UserId).Select(user => user.SecurityStamp).SingleAsync();
-    }
-
-    // When the setup save is about to run with recovery codes staged, another request changes the
-    // account's concurrency stamp. The setup save then hits a real concurrency conflict in the database.
-    private sealed class ConcurrentAccountEditInterceptor : SaveChangesInterceptor
-    {
-        private readonly string _userId;
-
-        public ConcurrentAccountEditInterceptor(string userId) => _userId = userId;
-
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
-            DbContextEventData eventData,
-            InterceptionResult<int> result,
-            CancellationToken cancellationToken = default)
-        {
-            var context = eventData.Context;
-            if (context != null && StagesRecoveryCodes(context.ChangeTracker))
-            {
-                DbConnection connection = context.Database.GetDbConnection();
-                await using var command = connection.CreateCommand();
-                command.CommandText = "UPDATE AspNetUsers SET ConcurrencyStamp = $stamp WHERE Id = $id";
-                AddParameter(command, "$stamp", Guid.NewGuid().ToString());
-                AddParameter(command, "$id", _userId);
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            return result;
-        }
-
-        private static void AddParameter(DbCommand command, string name, string value)
-        {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = name;
-            parameter.Value = value;
-            command.Parameters.Add(parameter);
-        }
     }
 }
