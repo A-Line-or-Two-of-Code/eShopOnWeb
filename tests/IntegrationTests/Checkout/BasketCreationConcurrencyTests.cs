@@ -8,11 +8,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Entities;
 using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
+using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.ApplicationCore.Services;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Microsoft.eShopWeb.Infrastructure.Data.Queries;
 using Microsoft.eShopWeb.Web.Pages.Basket;
 using Microsoft.eShopWeb.Web.Services;
+using Moq;
 using Xunit;
 
 namespace Microsoft.eShopWeb.IntegrationTests.Checkout;
@@ -147,6 +149,45 @@ public class BasketCreationConcurrencyTests
     }
 
     [Fact]
+    public async Task AddItemThatLosesTheBasketInsertToAPageLoadSavesItsItemOnTheOneBasket()
+    {
+        for (var run = 1; run <= OverlapRepetitions; run++)
+        {
+            using var database = new SqliteCheckoutDatabase();
+            var mugId = database.SeedCatalogItem("Mug", 8.50m);
+
+            var (pageResult, addResult) = await RunPageLoadAndAddItemRaceAsync(database, mugId, pageLoadWins: true);
+
+            await using var verifyContext = database.CreateContext();
+            var basket = await verifyContext.Baskets.Include(b => b.Items).SingleAsync(b => b.BuyerId == BuyerId);
+            Assert.Equal(basket.Id, pageResult.Id);
+            Assert.Equal(basket.Id, addResult.Id);
+            var line = Assert.Single(basket.Items);
+            Assert.Equal(mugId, line.CatalogItemId);
+            Assert.Equal(1, line.Quantity);
+        }
+    }
+
+    [Fact]
+    public async Task PageLoadThatLosesTheBasketInsertToAnAddItemReturnsTheBasketHoldingTheItem()
+    {
+        for (var run = 1; run <= OverlapRepetitions; run++)
+        {
+            using var database = new SqliteCheckoutDatabase();
+            var mugId = database.SeedCatalogItem("Mug", 8.50m);
+
+            var (pageResult, addResult) = await RunPageLoadAndAddItemRaceAsync(database, mugId, pageLoadWins: false);
+
+            await using var verifyContext = database.CreateContext();
+            var basket = await verifyContext.Baskets.Include(b => b.Items).SingleAsync(b => b.BuyerId == BuyerId);
+            Assert.Equal(basket.Id, addResult.Id);
+            Assert.Equal(basket.Id, pageResult.Id);
+            Assert.Equal(mugId, Assert.Single(pageResult.Items).CatalogItemId);
+            Assert.Equal(mugId, Assert.Single(basket.Items).CatalogItemId);
+        }
+    }
+
+    [Fact]
     public void SqlServerDetectorRejectsAFailureWithNoSqlServerError()
     {
         var detector = new SqlServerDuplicateKeyDetector();
@@ -176,6 +217,64 @@ public class BasketCreationConcurrencyTests
         Assert.All(reached, signal => Assert.True(signal.Task.IsCompletedSuccessfully));
         return (results, contexts);
     }
+
+    // Runs a basket page load and an add-to-basket for one buyer on separate contexts. Both hold
+    // their basket insert until both have read "no basket"; then the chosen winner inserts and
+    // finishes its whole call before the loser's insert is released.
+    private static async Task<(BasketViewModel PageResult, Basket AddResult)> RunPageLoadAndAddItemRaceAsync(
+        SqliteCheckoutDatabase database, int catalogItemId, bool pageLoadWins)
+    {
+        var pageReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var addReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var winnerFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bothReached = Task.WhenAll(pageReached.Task, addReached.Task).WaitAsync(SignalTimeout);
+        var loserRelease = Task.WhenAll(bothReached, winnerFinished.Task).WaitAsync(SignalTimeout);
+
+        await using var pageContext = database.CreateContext(
+            new HoldBasketInsertInterceptor(pageReached, pageLoadWins ? bothReached : loserRelease));
+        await using var addContext = database.CreateContext(
+            new HoldBasketInsertInterceptor(addReached, pageLoadWins ? loserRelease : bothReached));
+
+        var pageCall = Task.Run(async () =>
+        {
+            try
+            {
+                return await CreateViewModelService(pageContext).GetOrCreateBasketForUser(BuyerId);
+            }
+            finally
+            {
+                if (pageLoadWins)
+                {
+                    winnerFinished.TrySetResult();
+                }
+            }
+        });
+        var addCall = Task.Run(async () =>
+        {
+            try
+            {
+                return await CreateBasketService(addContext).AddItemToBasket(BuyerId, catalogItemId, 8.50m);
+            }
+            finally
+            {
+                if (!pageLoadWins)
+                {
+                    winnerFinished.TrySetResult();
+                }
+            }
+        });
+
+        var pageResult = await pageCall;
+        var addResult = await addCall;
+        Assert.True(pageReached.Task.IsCompletedSuccessfully);
+        Assert.True(addReached.Task.IsCompletedSuccessfully);
+        return (pageResult, addResult);
+    }
+
+    private static BasketService CreateBasketService(CatalogContext context) =>
+        new(new EfRepository<Basket>(context),
+            new EfBuyerBasketStore(context, new SqliteDuplicateKeyDetector()),
+            new Mock<IAppLogger<BasketService>>().Object);
 
     private static BasketViewModelService CreateViewModelService(CatalogContext context) =>
         new(new EfBuyerBasketStore(context, new SqliteDuplicateKeyDetector()),

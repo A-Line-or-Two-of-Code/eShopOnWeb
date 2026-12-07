@@ -11,12 +11,15 @@ namespace Microsoft.eShopWeb.ApplicationCore.Services;
 public class BasketService : IBasketService
 {
     private readonly IRepository<Basket> _basketRepository;
+    private readonly IBuyerBasketStore _basketStore;
     private readonly IAppLogger<BasketService> _logger;
 
     public BasketService(IRepository<Basket> basketRepository,
+        IBuyerBasketStore basketStore,
         IAppLogger<BasketService> logger)
     {
         _basketRepository = basketRepository;
+        _basketStore = basketStore;
         _logger = logger;
     }
 
@@ -27,8 +30,9 @@ public class BasketService : IBasketService
 
         if (basket == null)
         {
-            basket = new Basket(username);
-            await _basketRepository.AddAsync(basket);
+            // Another request can create this buyer's basket at the same moment; the store
+            // returns that basket instead of failing on the unique BuyerId index.
+            basket = await _basketStore.GetOrAddAsync(username);
         }
 
         basket.AddItem(catalogItemId, price, quantity);

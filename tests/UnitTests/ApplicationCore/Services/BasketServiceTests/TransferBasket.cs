@@ -16,6 +16,7 @@ public class TransferBasket
     private readonly string _nonexistentUserBasketBuyerId = "newuser@microsoft.com";
     private readonly string _existentUserBasketBuyerId = "testuser@microsoft.com";
     private readonly Mock<IRepository<Basket>> _mockBasketRepo = new();
+    private readonly Mock<IBuyerBasketStore> _mockBasketStore = new();
     private readonly Mock<IAppLogger<BasketService>> _mockLogger = new();
 
     [Fact]
@@ -26,7 +27,7 @@ public class TransferBasket
         _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
             .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockBasketStore.Object, _mockLogger.Object);
         await basketService.TransferBasketAsync(_nonexistentAnonymousBasketBuyerId, _existentUserBasketBuyerId);
         _mockBasketRepo.Verify(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default), Times.Once);
     }
@@ -43,7 +44,7 @@ public class TransferBasket
         _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
             .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockBasketStore.Object, _mockLogger.Object);
         await basketService.TransferBasketAsync(_nonexistentAnonymousBasketBuyerId, _existentUserBasketBuyerId);
         _mockBasketRepo.Verify(x => x.UpdateAsync(userBasket, default), Times.Once);
         Assert.Equal(3, userBasket.Items.Count);
@@ -60,7 +61,7 @@ public class TransferBasket
         _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
             .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockBasketStore.Object, _mockLogger.Object);
         await basketService.TransferBasketAsync(_nonexistentAnonymousBasketBuyerId, _existentUserBasketBuyerId);
         _mockBasketRepo.Verify(x => x.UpdateAsync(userBasket, default), Times.Once);
         _mockBasketRepo.Verify(x => x.DeleteAsync(anonymousBasket, default), Times.Once);
@@ -74,7 +75,7 @@ public class TransferBasket
         _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
             .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
-        var basketService = new BasketService(_mockBasketRepo.Object, _mockLogger.Object);
+        var basketService = new BasketService(_mockBasketRepo.Object, _mockBasketStore.Object, _mockLogger.Object);
         await basketService.TransferBasketAsync(_existentAnonymousBasketBuyerId, _nonexistentUserBasketBuyerId);
         _mockBasketRepo.Verify(x => x.AddAsync(It.Is<Basket>(x => x.BuyerId == _nonexistentUserBasketBuyerId), default), Times.Once);
     }

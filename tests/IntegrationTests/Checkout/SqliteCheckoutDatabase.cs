@@ -69,7 +69,9 @@ public sealed class SqliteCheckoutDatabase : IDisposable
             new EfRepository<CatalogItem>(context),
             new EfRepository<Order>(context),
             new UriComposer(new CatalogSettings()));
-        var basketService = new BasketService(basketRepository, new Mock<IAppLogger<BasketService>>().Object);
+        var basketService = new BasketService(basketRepository,
+            new EfBuyerBasketStore(context, new SqliteDuplicateKeyDetector()),
+            new Mock<IAppLogger<BasketService>>().Object);
         var unitOfWork = new EfUnitOfWork(context, new Mock<IAppLogger<EfUnitOfWork>>().Object);
         return new CheckoutService(unitOfWork, basketRepository, orderService, basketService);
     }
