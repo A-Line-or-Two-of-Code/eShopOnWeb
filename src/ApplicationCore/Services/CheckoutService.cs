@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Ardalis.Result;
+using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Exceptions;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
@@ -12,12 +13,17 @@ namespace Microsoft.eShopWeb.ApplicationCore.Services;
 public class CheckoutService : ICheckoutService
 {
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IRepository<Basket> _basketRepository;
     private readonly IOrderService _orderService;
     private readonly IBasketService _basketService;
 
-    public CheckoutService(IUnitOfWork unitOfWork, IOrderService orderService, IBasketService basketService)
+    public CheckoutService(IUnitOfWork unitOfWork,
+        IRepository<Basket> basketRepository,
+        IOrderService orderService,
+        IBasketService basketService)
     {
         _unitOfWork = unitOfWork;
+        _basketRepository = basketRepository;
         _orderService = orderService;
         _basketService = basketService;
     }
@@ -32,7 +38,7 @@ public class CheckoutService : ICheckoutService
         try
         {
             emptyBasket = await _unitOfWork.ExecuteInTransactionAsync(
-                _ => PlaceOrderAsync(basketId, quantities, shipToAddress),
+                token => PlaceOrderAsync(basketId, quantities, shipToAddress, token),
                 cancellationToken);
         }
         catch (ConcurrencyConflictException)
@@ -49,15 +55,21 @@ public class CheckoutService : ICheckoutService
     }
 
     /// <summary>
-    /// The quantity save comes first because it writes the basket row, which locks it until
-    /// commit: the order is then built from every item committed before the lock. An item added
-    /// after it waits until checkout commits, then either fails or lands in a new basket,
+    /// The basket row is written before its lines are read. That write locks the row until
+    /// commit, and every basket edit also writes that row, so the quantities and the order come
+    /// from the lines as they stand once no other request can change them. An edit made after
+    /// the lock waits until checkout commits, then either fails or lands in a new basket,
     /// instead of being deleted with this one.
     /// </summary>
     private async Task<EmptyBasketOnCheckoutException?> PlaceOrderAsync(int basketId,
         Dictionary<string, int> quantities,
-        Address shipToAddress)
+        Address shipToAddress,
+        CancellationToken cancellationToken)
     {
+        var basket = await _basketRepository.GetByIdAsync(basketId, cancellationToken)
+            ?? throw new BasketNotFoundException(basketId);
+        await _basketRepository.UpdateAsync(basket, cancellationToken);
+
         var quantitiesResult = await _basketService.SetQuantities(basketId, quantities);
         if (quantitiesResult.Status == ResultStatus.NotFound)
         {

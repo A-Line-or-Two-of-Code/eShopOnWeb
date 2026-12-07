@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,32 +15,46 @@ using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 namespace Microsoft.eShopWeb.IntegrationTests.Checkout;
 
 /// <summary>
-/// Lets several simulated checkout requests wait for each other at one point, so the test
-/// controls how they interleave. A request that is never joined continues after the timeout.
+/// Signals when a request is about to begin its database transaction, before the database
+/// can make it wait for another request's lock.
 /// </summary>
-public sealed class CheckoutRendezvous
+public sealed class SignalOnTransactionStartInterceptor : DbTransactionInterceptor
 {
-    private readonly int _participants;
-    private readonly TimeSpan _timeout;
-    private readonly TaskCompletionSource _allArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int _arrived;
+    private readonly TaskCompletionSource _started;
 
-    public CheckoutRendezvous(int participants, TimeSpan timeout)
+    public SignalOnTransactionStartInterceptor(TaskCompletionSource started)
     {
-        _participants = participants;
-        _timeout = timeout;
+        _started = started;
     }
 
-    /// <summary>True when every participant reached the meeting point before the timeout.</summary>
-    public bool AllArrived => _allArrived.Task.IsCompleted;
-
-    public async Task ArriveAndWaitAsync()
+    public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection,
+        TransactionStartingEventData eventData,
+        InterceptionResult<DbTransaction> result,
+        CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Increment(ref _arrived) == _participants)
-        {
-            _allArrived.TrySetResult();
-        }
-        await Task.WhenAny(_allArrived.Task, Task.Delay(_timeout));
+        _started.TrySetResult();
+        return base.TransactionStartingAsync(connection, eventData, result, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Signals when a request starts its first save, which is where it first writes to the database.
+/// </summary>
+public sealed class SignalOnFirstSaveInterceptor : SaveChangesInterceptor
+{
+    private readonly TaskCompletionSource _saving;
+
+    public SignalOnFirstSaveInterceptor(TaskCompletionSource saving)
+    {
+        _saving = saving;
+    }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        _saving.TrySetResult();
+        return base.SavingChangesAsync(eventData, result, cancellationToken);
     }
 }
 

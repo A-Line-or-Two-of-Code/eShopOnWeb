@@ -10,6 +10,7 @@ using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Exceptions;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.ApplicationCore.Services;
+using Microsoft.eShopWeb.ApplicationCore.Specifications;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Moq;
 using Xunit;
@@ -21,7 +22,7 @@ public class CheckoutConcurrencyTests
 {
     private const string BuyerId = "concurrent-checkout-buyer";
     private const int OverlapRepetitions = 10;
-    private static readonly TimeSpan HoldTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(20);
     private static readonly Address ShipToAddress = new("123 Main St.", "Kent", "OH", "United States", "44240");
     private static readonly Dictionary<string, int> NoQuantityChanges = new();
 
@@ -40,18 +41,22 @@ public class CheckoutConcurrencyTests
             using var database = new SqliteCheckoutDatabase();
             var mugId = database.SeedCatalogItem("Mug", 8.50m);
             var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1));
-            var rendezvous = new CheckoutRendezvous(participants: 2, HoldTimeout);
+            var started = new[]
+            {
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            };
 
-            var outcomes = await Task.WhenAll(
-                Task.Run(() => TryCheckoutAsync(database, basket.Id, new HoldAfterOrderInsertInterceptor(rendezvous.ArriveAndWaitAsync))),
-                Task.Run(() => TryCheckoutAsync(database, basket.Id, new HoldAfterOrderInsertInterceptor(rendezvous.ArriveAndWaitAsync))));
+            // Each request, once it has inserted its order, waits until the other one has begun
+            // its own transaction. So the two always overlap, and a wait that times out fails
+            // the holding request, and with it the test.
+            Task<Exception?> CheckoutAsRequest(int self) => TryCheckoutAsync(database, basket.Id,
+                new SignalOnTransactionStartInterceptor(started[self]),
+                new HoldAfterOrderInsertInterceptor(() => started[1 - self].Task.WaitAsync(SignalTimeout)));
 
-            // When both requests reached the point after their order insert, they overlapped.
-            // Otherwise the database made the second request wait until the first one finished.
-            _output.WriteLine(rendezvous.AllArrived
-                ? $"Run {run}: both checkouts inserted an order before either deleted the basket."
-                : $"Run {run}: the second checkout waited for the first to commit.");
+            var outcomes = await Task.WhenAll(Task.Run(() => CheckoutAsRequest(0)), Task.Run(() => CheckoutAsRequest(1)));
 
+            Assert.All(started, signal => Assert.True(signal.Task.IsCompletedSuccessfully));
             await using var verifyContext = database.CreateContext();
             Assert.Equal(1, await verifyContext.Orders.CountAsync());
             Assert.False(await verifyContext.Baskets.AnyAsync());
@@ -85,32 +90,57 @@ public class CheckoutConcurrencyTests
         var shirtId = database.SeedCatalogItem("Shirt", 19.49m);
         var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1));
 
-        var addFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var checkoutHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holdCheckout = new HoldAfterOrderInsertInterceptor(async () =>
+        var addReachedItsWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Checkout stays held after its order insert until the add has read the basket and
+        // started its save; a wait that times out fails the checkout, and with it the test.
+        var holdCheckout = new HoldAfterOrderInsertInterceptor(() =>
         {
             checkoutHeld.TrySetResult();
-            await Task.WhenAny(addFinished.Task, Task.Delay(HoldTimeout));
+            return addReachedItsWrite.Task.WaitAsync(SignalTimeout);
         });
 
         var checkout = Task.Run(() => TryCheckoutAsync(database, basket.Id, holdCheckout));
-        await checkoutHeld.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        var addItem = Task.Run(() => TryAddItemAsync(database, shirtId));
-        _ = addItem.ContinueWith(_ => addFinished.TrySetResult(), TaskScheduler.Default);
+        await checkoutHeld.Task.WaitAsync(SignalTimeout);
+        var addFailure = await Task.Run(() => TryAddItemAsync(database, shirtId, new SignalOnFirstSaveInterceptor(addReachedItsWrite)));
 
         Assert.Null(await checkout);
-        var addFailure = await addItem;
+        // The add read the basket that checkout then removed, so its save must fail rather
+        // than report success for an item that is neither ordered nor kept.
+        _output.WriteLine($"The add failed with {addFailure?.GetType().Name ?? "no exception"}: {addFailure?.Message}");
+        Assert.IsAssignableFrom<DbUpdateException>(addFailure);
 
         await using var verifyContext = database.CreateContext();
         var order = await verifyContext.Orders.Include(o => o.OrderItems).SingleAsync();
-        var shirtOrdered = order.OrderItems.Any(i => i.ItemOrdered.CatalogItemId == shirtId);
-        var shirtInABasket = await verifyContext.BasketItems.AnyAsync(i => i.CatalogItemId == shirtId);
-        _output.WriteLine(shirtOrdered
-            ? "The added item was included in the order."
-            : $"The add failed with {addFailure?.GetType().Name ?? "no exception"}.");
-        // The defect is an add that reports success while its item ends up nowhere.
-        Assert.True(shirtOrdered || shirtInABasket || addFailure is not null,
-            "The item added during checkout was reported as added but was neither ordered nor kept.");
+        Assert.Equal(mugId, Assert.Single(order.OrderItems).ItemOrdered.CatalogItemId);
+        Assert.False(await verifyContext.BasketItems.AnyAsync(i => i.CatalogItemId == shirtId));
+        Assert.False(await verifyContext.Baskets.AnyAsync());
+    }
+
+    [Fact]
+    public async Task CheckoutOfTrackedBasketIncludesCommittedQuantityIncrease()
+    {
+        using var database = new SqliteCheckoutDatabase();
+        var mugId = database.SeedCatalogItem("Mug", 8.50m);
+        var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1));
+
+        await using var checkoutContext = database.CreateContext();
+        // The checkout page loads the basket into the request's context before checkout runs.
+        await new EfRepository<Basket>(checkoutContext).FirstOrDefaultAsync(new BasketWithItemsSpecification(basket.Id));
+
+        await using (var otherTabContext = database.CreateContext())
+        {
+            var line = await otherTabContext.BasketItems.SingleAsync();
+            line.SetQuantity(4);
+            await otherTabContext.SaveChangesAsync();
+        }
+
+        await database.CreateCheckoutService(checkoutContext).CheckoutAsync(basket.Id, NoQuantityChanges, ShipToAddress);
+
+        await using var verifyContext = database.CreateContext();
+        var order = await verifyContext.Orders.Include(o => o.OrderItems).SingleAsync();
+        Assert.Equal(4, Assert.Single(order.OrderItems).Units);
+        Assert.False(await verifyContext.Baskets.AnyAsync());
     }
 
     private static async Task<Exception?> TryCheckoutAsync(SqliteCheckoutDatabase database, int basketId, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
@@ -127,9 +157,9 @@ public class CheckoutConcurrencyTests
         }
     }
 
-    private static async Task<Exception?> TryAddItemAsync(SqliteCheckoutDatabase database, int catalogItemId)
+    private static async Task<Exception?> TryAddItemAsync(SqliteCheckoutDatabase database, int catalogItemId, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
-        await using var context = database.CreateContext();
+        await using var context = database.CreateContext(interceptors);
         var basketService = new BasketService(new EfRepository<Basket>(context), new Mock<IAppLogger<BasketService>>().Object);
         try
         {

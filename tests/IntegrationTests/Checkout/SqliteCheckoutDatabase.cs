@@ -68,7 +68,7 @@ public sealed class SqliteCheckoutDatabase : IDisposable
             new UriComposer(new CatalogSettings()));
         var basketService = new BasketService(basketRepository, new Mock<IAppLogger<BasketService>>().Object);
         var unitOfWork = new EfUnitOfWork(context, new Mock<IAppLogger<EfUnitOfWork>>().Object);
-        return new CheckoutService(unitOfWork, orderService, basketService);
+        return new CheckoutService(unitOfWork, basketRepository, orderService, basketService);
     }
 
     /// <summary>Adds a catalog item and returns its id.</summary>
