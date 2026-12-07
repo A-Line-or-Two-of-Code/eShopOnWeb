@@ -46,7 +46,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
         await using (var scope = _services.CreateAsyncScope())
         {
             var store = new ConcurrentAccountEditUserStore(GetIdentityContext(scope), () => _services.CreateAsyncScope());
-            controller = CreateController(CreateUserManager(store), _userId);
+            controller = CreateController(CreateUserManager(store), GetIdentityContext(scope), _userId);
             result = await controller.ResetAuthenticator();
         }
 
@@ -79,7 +79,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
         await using (var scope = _services.CreateAsyncScope())
         {
             var store = new ConcurrentAccountEditUserStore(GetIdentityContext(scope), () => _services.CreateAsyncScope());
-            result = await CreateController(CreateUserManager(store), _userId).ResetAuthenticator();
+            result = await CreateController(CreateUserManager(store), GetIdentityContext(scope), _userId).ResetAuthenticator();
         }
 
         var view = Assert.IsType<ViewResult>(result);
@@ -99,7 +99,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
         IActionResult result;
         await using (var scope = _services.CreateAsyncScope())
         {
-            var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(scope))), _userId);
+            var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(scope))), GetIdentityContext(scope), _userId);
             result = await controller.ResetAuthenticator();
         }
 

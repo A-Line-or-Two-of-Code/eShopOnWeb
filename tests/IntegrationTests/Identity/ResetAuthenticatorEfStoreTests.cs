@@ -86,7 +86,7 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
     private async Task<(ManageController Controller, IActionResult Action)> ResetWithInterceptorAsync(params IInterceptor[] interceptors)
     {
         using var context = CreateContext(interceptors);
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), context, UserId);
         var action = await controller.ResetAuthenticator();
         return (controller, action);
     }
