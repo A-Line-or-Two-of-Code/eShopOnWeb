@@ -19,3 +19,43 @@ jobs:
     
     - name: Test with dotnet
       run: dotnet test ./eShopOnWeb.sln --configuration Release
+
+  # Saves orders through the .NET 6 data layer and reads them back through the .NET 10 one on a
+  # real SQL Server, which the in-memory tests in the build job cannot do.
+  stored-order-upgrade-check:
+
+    runs-on: ubuntu-latest
+
+    env:
+      # Test-only password for the service container below, which exists only for this job.
+      # Service containers cannot read the env context, so the service repeats this value.
+      MSSQL_SA_PASSWORD: UpgradeCheck_Pa55word
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: UpgradeCheck_Pa55word
+        # Published on loopback only: the check connects from this runner and nothing else needs it.
+        ports:
+          - 127.0.0.1:1433:1433
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup .NET 6 runtime and .NET 10 SDK
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          6.0.x
+          10.0.x
+
+    - name: Test the reader result check and the check script
+      run: |
+        sh tests/UpgradeChecks/reader-result-check.test.sh
+        sh tests/UpgradeChecks/run-stored-order-check.test.sh
+
+    - name: Run the stored order upgrade check
+      env:
+        ESHOP_UPGRADE_CHECK_SERVER: Server=127.0.0.1,1433;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True
+      run: sh tests/UpgradeChecks/run-stored-order-check.sh
