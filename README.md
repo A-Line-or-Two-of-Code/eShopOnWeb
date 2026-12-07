@@ -85,7 +85,7 @@ You can also run the samples in Docker (see below).
 
 1. Run the application.
 
-    The first time you run the application, it will seed both databases with data such that you should see products in the store, and you should be able to log in using the demouser@microsoft.com account.
+    The first time you run the application, it will seed both databases with data such that you should see products in the store. When `ASPNETCORE_ENVIRONMENT` is `Development`, you should also be able to log in using the demouser@microsoft.com account (see [Sample accounts and the administrator](#sample-accounts-and-the-administrator)).
 
     Note: If you need to create migrations, you can use these commands:
 
@@ -102,15 +102,23 @@ You can run the Web sample by running these commands from the root folder (where
 
 ```
 export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
+export ESHOP_ADMIN_EMAIL="you@example.com"
+read -rs -p "Administrator password: " ESHOP_ADMIN_PASSWORD && export ESHOP_ADMIN_PASSWORD
 docker-compose build
 docker-compose up
 ```
 
 `ESHOP_JWT_SIGNING_KEY` is the key that signs the admin API's tokens. Compose passes the same value to both apps and refuses to start without it (see [The JWT signing key](#the-jwt-signing-key)).
 
+Compose runs the apps in the `Docker` environment, so the sample accounts are not created. Instead, the Web app creates an administrator from `ESHOP_ADMIN_EMAIL` and `ESHOP_ADMIN_PASSWORD`, and Compose refuses to start without them. Replace the email with your own. Generate the password in a password manager or take it from your secret store, and paste it at the `read` prompt. The prompt does not show what you type, so the password stays out of the terminal output and the shell history. You sign in with the same password from the password manager. It must have at least 6 characters, with an uppercase letter, a lowercase letter, a digit and a symbol (see [Sample accounts and the administrator](#sample-accounts-and-the-administrator)).
+
+The administrator is created only on the first start against an empty identity database. On later runs against the same database, the app leaves that administrator as it is, so sign in with its current password. If you changed the password in the app, `ESHOP_ADMIN_PASSWORD` no longer signs in. Compose still needs the variable, so keep supplying the value from your secret store; the app does not read it for an administrator that already exists.
+
+Outside `Development`, an app stops when it cannot prepare the identity database. On a first `docker-compose up`, that can happen while SQL Server is still starting. If so, run `docker-compose up` again.
+
 You should be able to make requests to localhost:5106 for the Web project, and localhost:5200 for the Public API project once these commands complete. Inside their containers both apps listen on port 8080 and run as the image's non-root `app` user. If you have any problems, especially with login, try from a new guest or incognito browser instance.
 
-You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located). Set `ESHOP_JWT_SIGNING_KEY` with the `export` command above first, in the same shell, so both containers get the same key.
+You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located). Set `ESHOP_JWT_SIGNING_KEY`, `ESHOP_ADMIN_EMAIL` and `ESHOP_ADMIN_PASSWORD` with the commands above first, in the same shell. Both containers then get the same key, and the Web container creates the administrator. Without the two administrator settings, a container outside `Development` has no administrator.
 
 ## The JWT signing key
 
@@ -119,6 +127,36 @@ The Web app issues the tokens that the Blazor admin page sends to the Public API
 In every other environment, set `Authentication__JwtSigningKey` (the `Authentication:JwtSigningKey` setting) on both apps to the same randomly generated value of at least 32 bytes, for example the output of `openssl rand -base64 48`. An app with a missing or shorter key, or with the published sample key, stops at startup.
 
 When an existing deployment moves to this version, switch Web and the Public API to the new key at the same time. Tokens signed with the old sample key stop working at once, so API clients and signed-in admin users must sign in again. Do not keep the old key configured for compatibility, because anyone can sign tokens with it.
+
+## Sample accounts and the administrator
+
+The sample accounts `demouser@microsoft.com` and `admin@microsoft.com` share the password in `AuthorizationConstants.DEFAULT_PASSWORD`, which is published in this repository. Anyone could sign in with them, and `admin@microsoft.com` is an administrator. The apps therefore create these accounts only when `ASPNETCORE_ENVIRONMENT` is `Development`, and only there does the login page show their credentials.
+
+In every other environment, create the administrator from private settings. Set `Identity__Administrator__Email` (the `Identity:Administrator:Email` setting) and `Identity__Administrator__Password` (the `Identity:Administrator:Password` setting), for example as environment variables or user secrets. Never commit them to `appsettings` files. At startup the app does the following:
+
+- When no user has that email, it creates the user with that password and makes it an administrator.
+- When the user is already an administrator, it leaves the user alone. A restart never resets a password you have since changed.
+- When a user that is not an administrator already has that email, it reports an error and makes nobody an administrator. Anyone can register an account, so an existing account is never promoted. Choose an email that no account uses.
+
+Set these settings on the Web app only, as the Compose file does. Both apps prepare the same identity database at startup, so if both create the administrator at the same moment, one of them can fail.
+
+In every environment, the app refuses to start when only one of the two settings is set, when the email is one of the sample user names, or when the password is the published sample password. Without either setting, no administrator is created. Outside `Development`, any failure while preparing the identity database stops the app instead of being logged and ignored. Such failures include a password that does not meet the app's password rules, an email that an existing account uses, and a database that is not reachable yet. In `Development` these failures are logged and the app keeps running.
+
+### Upgrading a deployment that has the sample accounts
+
+A database created by an earlier version holds both sample accounts with the published password. Earlier versions also make `admin@microsoft.com` an administrator again every time they start. So stop every Web and Public API instance of the earlier version before the first new instance starts, and do not start an earlier version on the database again. Otherwise an earlier instance that restarts gives the administrator role back.
+
+When a host outside `Development` starts on such a database, it disables the published credentials:
+
+- It removes the password from each sample account that still has the published password, so nobody can sign in to it. The account rows and their baskets and orders stay.
+- A sample account whose password was already changed keeps that password. Anyone could have changed it while the published password worked, so `admin@microsoft.com` stops being an administrator in any case. Use the private administrator settings above for administration.
+- Removing the password or the administrator role changes the account's security stamp. A sample account's sign-in cookies and admin API tokens are refused when they do not carry its current security stamp. So every session and token of `admin@microsoft.com`, and of a sample account that still had the published password, stops working. Sign in again to get new ones.
+- `demouser@microsoft.com` with a password that was already changed keeps its stamp, so its sessions opened with that changed password keep working. Ending them would not lock anyone out, because whoever knows that password can sign in again. Remove the account if you do not trust whoever changed its password.
+- A sample account cannot be given the published password again, and the sample user names can no longer be registered.
+
+After the new instances have started, and before you send traffic to the site again, check in the identity database that `admin@microsoft.com` has no row in the `AspNetUserRoles` table.
+
+To finish the upgrade, set the private administrator settings described above. Also switch both apps to a new `Authentication__JwtSigningKey` at the same time (see [The JWT signing key](#the-jwt-signing-key)). That ends every token issued before the upgrade, not only those for the sample accounts.
 
 ## Community Extensions
 

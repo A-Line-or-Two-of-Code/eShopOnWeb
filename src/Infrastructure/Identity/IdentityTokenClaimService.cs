@@ -27,7 +27,15 @@ public class IdentityTokenClaimService : ITokenClaimsService
         var user = await _userManager.FindByNameAsync(userName)
             ?? throw new ArgumentNullException(nameof(userName), $"No user named '{userName}' exists.");
         var roles = await _userManager.GetRolesAsync(user);
-        var claims = new List<Claim> { new Claim(ClaimTypes.Name, userName) };
+        var claims = new List<Claim>
+        {
+            // The stored name, not the requested one: a database lookup can match a name written differently, and
+            // the API's sample-account check reads this claim.
+            new Claim(ClaimTypes.Name, user.UserName ?? userName),
+            // Lets the API refuse a sample account's tokens issued before its published password was removed.
+            new Claim(SampleAccountSessions.TokenStampClaimType,
+                SampleAccountSessions.TokenStampOf(await _userManager.GetSecurityStampAsync(user)))
+        };
 
         foreach (var role in roles)
         {

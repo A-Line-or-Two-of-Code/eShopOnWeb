@@ -15,8 +15,6 @@ public sealed class JwtSigningKey
     // HMAC-SHA256 needs a key of at least 256 bits.
     public const int MinimumLengthInBytes = 32;
 
-    private const string SampleKeyEnvironment = "Development";
-
     public JwtSigningKey(byte[] value)
     {
         Value = value;
@@ -33,13 +31,13 @@ public sealed class JwtSigningKey
     {
         if (string.IsNullOrEmpty(configuredKey))
         {
-            if (environmentName == SampleKeyEnvironment)
+            if (SampleSecrets.AreAllowedIn(environmentName))
             {
                 return Encoding.ASCII.GetBytes(AuthorizationConstants.JWT_SECRET_KEY);
             }
 
             throw new InvalidOperationException(
-                $"'{ConfigurationKey}' must be configured outside the {SampleKeyEnvironment} environment.");
+                $"'{ConfigurationKey}' must be configured outside the {SampleSecrets.Environment} environment.");
         }
 
         if (configuredKey == AuthorizationConstants.JWT_SECRET_KEY)
