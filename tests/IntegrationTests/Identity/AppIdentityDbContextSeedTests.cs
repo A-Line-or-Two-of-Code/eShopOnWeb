@@ -292,6 +292,70 @@ public class AppIdentityDbContextSeedTests
         Assert.True(await afterRestart.UserManager.IsInRoleAsync(user, AdministratorsRole));
     }
 
+    [Fact]
+    public async Task ConcurrentSampleAdministratorRevocation()
+    {
+        await using (var development = OpenStore(Development))
+        {
+            await development.SeedAsync(administrator: null);
+            var admin = await development.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            Assert.True((await development.UserManager.ChangePasswordAsync(
+                admin!, AuthorizationConstants.DEFAULT_PASSWORD, OperatorPassword)).Succeeded);
+        }
+
+        // The other host revokes the role after this seed has read the membership and before this seed saves.
+        var otherHostRevoked = false;
+        var otherHostRevokesFirst = new SeedTestBeforeSaveInterceptor(async context =>
+        {
+            if (!otherHostRevoked && ChangesASecurityStamp(context))
+            {
+                otherHostRevoked = true;
+                await RevokeSampleAdministratorFromAnotherContextAsync();
+            }
+        });
+        string stampBefore;
+        await using (var store = OpenStore(Production, otherHostRevokesFirst))
+        {
+            var admin = await store.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            stampBefore = await store.UserManager.GetSecurityStampAsync(admin!);
+            await store.SeedAsync(administrator: null);
+        }
+
+        Assert.True(otherHostRevoked);
+        await using var after = OpenStore(Production);
+        var revoked = await after.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+        Assert.False(await after.UserManager.IsInRoleAsync(revoked!, AdministratorsRole));
+        Assert.NotEqual(stampBefore, await after.UserManager.GetSecurityStampAsync(revoked!));
+    }
+
+    [Fact]
+    public async Task ProvisioningStoresTheAdministratorAndItsRoleInOneSave()
+    {
+        var savesAddingTheUser = 0;
+        var savesAddingTheUserWithItsRole = 0;
+        var recordSaves = new SeedTestBeforeSaveInterceptor(context =>
+        {
+            var addsUser = context.ChangeTracker.Entries<ApplicationUser>().Any(entry => entry.State == EntityState.Added);
+            if (addsUser)
+            {
+                savesAddingTheUser++;
+                if (AddsARoleMembership(context))
+                {
+                    savesAddingTheUserWithItsRole++;
+                }
+            }
+            return Task.CompletedTask;
+        });
+
+        await using (var store = OpenStore(Production, recordSaves))
+        {
+            await store.SeedAsync(AdministratorProvisioning.Resolve(OperatorEmail, OperatorPassword));
+        }
+
+        Assert.Equal(1, savesAddingTheUser);
+        Assert.Equal(1, savesAddingTheUserWithItsRole);
+    }
+
     private async Task<string[]> ReadSampleStampsAsync()
     {
         await using var store = OpenStore(Production);
@@ -330,6 +394,42 @@ public class AppIdentityDbContextSeedTests
         context.ChangeTracker.Entries<ApplicationUser>().Any(entry =>
             entry.State == EntityState.Modified
             && entry.Property(user => user.SecurityStamp).OriginalValue != entry.Property(user => user.SecurityStamp).CurrentValue);
+
+    // Revokes the sample administrator the way the other host does, through a context of its own on the same database.
+    private async Task RevokeSampleAdministratorFromAnotherContextAsync()
+    {
+        var options = new DbContextOptionsBuilder<AppIdentityDbContext>()
+            .UseInMemoryDatabase(_databaseName, _databaseRoot)
+            .Options;
+        await using var otherHost = new AppIdentityDbContext(options);
+        var admin = await otherHost.Users.SingleAsync(user =>
+            user.NormalizedUserName == SampleAccounts.AdminUserName.ToUpperInvariant());
+        otherHost.UserRoles.RemoveRange(otherHost.UserRoles.Where(userRole => userRole.UserId == admin.Id));
+        admin.SecurityStamp = Guid.NewGuid().ToString("N");
+        admin.ConcurrencyStamp = Guid.NewGuid().ToString();
+        await otherHost.SaveChangesAsync();
+    }
+
+    /// <summary>Runs an action on each save of the context it is added to, before the save reaches the database.</summary>
+    private sealed class SeedTestBeforeSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly Func<DbContext, Task> _beforeSave;
+
+        public SeedTestBeforeSaveInterceptor(Func<DbContext, Task> beforeSave)
+        {
+            _beforeSave = beforeSave;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is not null)
+            {
+                await _beforeSave(eventData.Context);
+            }
+            return result;
+        }
+    }
 
     /// <summary>Makes a save fail the way a database refusal does, when the save matches a condition.</summary>
     private sealed class SeedTestFailingSaveInterceptor : SaveChangesInterceptor

@@ -135,17 +135,23 @@ public class AppIdentityDbContextSeed
         AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager)
     {
         var admin = await userManager.FindByNameAsync(SampleAccounts.AdminUserName);
-        if (admin is null || !await userManager.IsInRoleAsync(admin, AdministratorsRole))
+        if (admin is null)
         {
             return;
         }
 
+        // Membership is read once. The other host may revoke it at any moment, and a missing row means it is done.
         var normalizedRole = userManager.NormalizeName(AdministratorsRole);
         var membership = await (
             from userRole in identityDbContext.UserRoles
             join role in identityDbContext.Roles on userRole.RoleId equals role.Id
             where userRole.UserId == admin.Id && role.NormalizedName == normalizedRole
-            select userRole).SingleAsync();
+            select userRole).SingleOrDefaultAsync();
+        if (membership is null)
+        {
+            return;
+        }
+
         identityDbContext.UserRoles.Remove(membership);
         admin.SecurityStamp = NewSecurityStamp();
         admin.ConcurrencyStamp = Guid.NewGuid().ToString();
@@ -178,27 +184,7 @@ public class AppIdentityDbContextSeed
         var user = await userManager.FindByNameAsync(administrator.Email);
         if (user is null)
         {
-            user = new ApplicationUser { UserName = administrator.Email, Email = administrator.Email };
-            EnsureSucceeded(await userManager.CreateAsync(user, administrator.Password),
-                $"create the administrator configured in '{AdministratorProvisioning.EmailKey}'");
-            try
-            {
-                await EnsureInAdministratorsRoleAsync(userManager, user);
-            }
-            catch (Exception roleFailure)
-            {
-                // A user left without the role would be refused on the next start as an existing account that is
-                // not an administrator, so a failed attempt deletes the user it created.
-                try
-                {
-                    await DeleteUserAsync(identityDbContext, userManager, user.Id);
-                }
-                catch (Exception cleanupFailure)
-                {
-                    throw new AggregateException(roleFailure, cleanupFailure);
-                }
-                throw;
-            }
+            await CreateAdministratorAsync(identityDbContext, userManager, administrator);
             return;
         }
 
@@ -213,16 +199,35 @@ public class AppIdentityDbContextSeed
         }
     }
 
-    private static async Task DeleteUserAsync(
-        AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager, string userId)
+    // The role membership is tracked on the context that the user store saves through, so the save inside
+    // CreateAsync stores the user and its membership together. With two saves, a start that stopped between them
+    // would leave an account that is not an administrator, and every later start would refuse to promote it.
+    private static async Task CreateAdministratorAsync(
+        AppIdentityDbContext identityDbContext,
+        UserManager<ApplicationUser> userManager,
+        AdministratorProvisioning administrator)
     {
-        // Drops the refused role insert, so the delete below does not try it again, and reads the user as stored.
-        identityDbContext.ChangeTracker.Clear();
-        var stored = await userManager.FindByIdAsync(userId);
-        if (stored is not null)
+        var normalizedRole = userManager.NormalizeName(AdministratorsRole);
+        var role = await identityDbContext.Roles.SingleAsync(stored => stored.NormalizedName == normalizedRole);
+        var user = new ApplicationUser { UserName = administrator.Email, Email = administrator.Email };
+        var membership = identityDbContext.UserRoles.Add(new IdentityUserRole<string> { UserId = user.Id, RoleId = role.Id });
+
+        IdentityResult result;
+        try
         {
-            EnsureSucceeded(await userManager.DeleteAsync(stored),
-                $"delete the administrator configured in '{AdministratorProvisioning.EmailKey}' after a failed role assignment");
+            result = await userManager.CreateAsync(user, administrator.Password);
+        }
+        catch
+        {
+            membership.State = EntityState.Detached;
+            throw;
+        }
+
+        if (!result.Succeeded)
+        {
+            // A refused user is never saved, so its membership must not be saved by a later write either.
+            membership.State = EntityState.Detached;
+            EnsureSucceeded(result, $"create the administrator configured in '{AdministratorProvisioning.EmailKey}'");
         }
     }
 
