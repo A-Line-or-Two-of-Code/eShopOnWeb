@@ -37,7 +37,7 @@ public class AppIdentityDbContextSeed
         }
         else
         {
-            await DisableSampleCredentialsAsync(userManager);
+            await DisableSampleCredentialsAsync(identityDbContext, userManager);
         }
 
         if (administrator is not null)
@@ -50,8 +50,12 @@ public class AppIdentityDbContextSeed
     {
         if (!await roleManager.RoleExistsAsync(AdministratorsRole))
         {
-            EnsureSucceeded(await roleManager.CreateAsync(new IdentityRole(AdministratorsRole)),
-                $"create the '{AdministratorsRole}' role");
+            var result = await roleManager.CreateAsync(new IdentityRole(AdministratorsRole));
+            // Web and PublicApi seed the same database at startup, so the other host may have created it first.
+            if (!result.Succeeded && !await roleManager.RoleExistsAsync(AdministratorsRole))
+            {
+                EnsureSucceeded(result, $"create the '{AdministratorsRole}' role");
+            }
         }
     }
 
@@ -74,15 +78,27 @@ public class AppIdentityDbContextSeed
 
     // Removing the password stops password sign-in and changes the security stamp, which ends sessions and
     // tokens issued with the published password. A password an operator already changed does not match, so it stays.
-    private static async Task DisableSampleCredentialsAsync(UserManager<ApplicationUser> userManager)
+    private static async Task DisableSampleCredentialsAsync(
+        AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager)
     {
         foreach (var userName in SampleAccounts.UserNames)
         {
             var user = await userManager.FindByNameAsync(userName);
             if (user is not null && await userManager.CheckPasswordAsync(user, AuthorizationConstants.DEFAULT_PASSWORD))
             {
-                EnsureSucceeded(await userManager.RemovePasswordAsync(user),
-                    $"remove the published password from '{userName}'");
+                var result = await userManager.RemovePasswordAsync(user);
+                if (result.Succeeded)
+                {
+                    continue;
+                }
+
+                // Web and PublicApi seed the same database at startup, so the other host may have removed the
+                // password first. Reload the stored row: only a password that still works is a failure.
+                await identityDbContext.Entry(user).ReloadAsync();
+                if (await userManager.CheckPasswordAsync(user, AuthorizationConstants.DEFAULT_PASSWORD))
+                {
+                    EnsureSucceeded(result, $"remove the published password from '{userName}'");
+                }
             }
         }
     }
