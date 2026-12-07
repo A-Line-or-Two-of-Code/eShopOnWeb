@@ -110,13 +110,15 @@ docker-compose up
 
 You should be able to make requests to localhost:5106 for the Web project, and localhost:5200 for the Public API project once these commands complete. Inside their containers both apps listen on port 8080 and run as the image's non-root `app` user. If you have any problems, especially with login, try from a new guest or incognito browser instance.
 
-You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located).
+You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located). Set `ESHOP_JWT_SIGNING_KEY` with the `export` command above first, in the same shell, so both containers get the same key.
 
 ## The JWT signing key
 
 The Web app issues the tokens that the Blazor admin page sends to the Public API, and the Public API validates them, so both apps must use the same signing key. The key in `AuthorizationConstants.JWT_SECRET_KEY` is published in this repository, so anyone could forge an administrator token with it. That sample key is used only when `ASPNETCORE_ENVIRONMENT` is `Development` and no key is configured. Never deploy with the `Development` environment.
 
 In every other environment, set `Authentication__JwtSigningKey` (the `Authentication:JwtSigningKey` setting) on both apps to the same randomly generated value of at least 32 bytes, for example the output of `openssl rand -base64 48`. An app with a missing or shorter key, or with the published sample key, stops at startup.
+
+When an existing deployment moves to this version, switch Web and the Public API to the new key at the same time. Tokens signed with the old sample key stop working at once, so API clients and signed-in admin users must sign in again. Do not keep the old key configured for compatibility, because anyone can sign tokens with it.
 
 ## Community Extensions
 

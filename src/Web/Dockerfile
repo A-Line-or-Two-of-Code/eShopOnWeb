@@ -6,7 +6,8 @@
 # docker build --pull -t web -f src/Web/Dockerfile .
 #
 # RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
-# the same one PublicApi uses)
+# the same one PublicApi uses). Generate the key once and use the same value for both apps:
+#  export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
 #  docker run --name eshopweb --rm -it -p 5106:8080 -e Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" web
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /app

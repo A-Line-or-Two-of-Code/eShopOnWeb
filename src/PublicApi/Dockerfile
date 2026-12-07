@@ -4,7 +4,8 @@
 # docker build --pull -t publicapi -f src/PublicApi/Dockerfile .
 #
 # RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
-# the same one Web uses)
+# the same one Web uses). Generate the key once and use the same value for both apps:
+#  export ESHOP_JWT_SIGNING_KEY="$(openssl rand -base64 48)"
 #  docker run --name eshoppublicapi --rm -it -p 5200:8080 -e Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" publicapi
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
