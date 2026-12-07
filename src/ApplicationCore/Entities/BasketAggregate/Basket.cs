@@ -35,6 +35,18 @@ public class Basket : BaseEntity, IAggregateRoot
         _items.RemoveAll(i => i.Quantity == 0);
     }
 
+    /// <summary>
+    /// Tells whether this basket's lines differ from the lines a buyer reviewed, given as line id
+    /// to quantity. They match only when both name the same lines with the same quantities, so a
+    /// changed quantity, a line added or removed since review, or an id of no line here all differ.
+    /// </summary>
+    public bool HasLinesOtherThan(IReadOnlyDictionary<string, int> reviewedQuantities)
+    {
+        return reviewedQuantities.Count != _items.Count
+            || _items.Any(item => !reviewedQuantities.TryGetValue(item.Id.ToString(), out var reviewedQuantity)
+                || reviewedQuantity != item.Quantity);
+    }
+
     public void SetNewBuyerId(string buyerId)
     {
         BuyerId = buyerId;
