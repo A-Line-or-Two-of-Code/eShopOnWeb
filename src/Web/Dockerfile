@@ -14,9 +14,11 @@
 # creates the administrator, so the SQL Server must meet all of these conditions:
 #  - The login can create the Microsoft.eShopOnWeb.Identity database, or owns (db_owner) an existing one.
 #  - The connection passes the certificate check. The check runs inside the Web container, so trusting a
-#    private certificate authority on the host is not enough. Build an image from this one that, as root,
-#    copies the authority's PEM certificate into /usr/local/share/ca-certificates/ under a .crt name and
-#    runs update-ca-certificates, then switches back to USER $APP_UID. Do not turn the check off instead.
+#    private certificate authority on the host is not enough. Build an image FROM web, tagged
+#    web-private-ca, that, as root, copies the authority's PEM certificate into
+#    /usr/local/share/ca-certificates/ under a .crt name and runs update-ca-certificates, then switches
+#    back to USER $APP_UID. Run web-private-ca in place of web in the docker run command below.
+#    Do not turn the check off instead.
 #  - ESHOP_ADMIN_EMAIL is unused in that database, or already belongs to an administrator. The app creates
 #    a new administrator with ESHOP_ADMIN_PASSWORD. It leaves an existing administrator and its password
 #    unchanged, so in that case sign in with that administrator's current password.
