@@ -180,17 +180,22 @@ public static class Program
                 line.Units)).ToList());
 
     // Sets the tracked picture to null so the INSERT stores NULL, and the manifest, which Record
-    // builds from these same entities, records null for the line too.
+    // builds from these same entities, records null for the line too. Lines are matched by product
+    // id, which is unique across the fixture, so the null lands on the intended product whatever
+    // order the items come back in.
     private static void ClearPicturesOfLinesWithoutOne(CatalogContext context, IReadOnlyList<Order> orders)
     {
-        var savedLines = orders.SelectMany(order => order.OrderItems);
-        var fixtureLines = OrdersToSave.SelectMany(lines => lines);
-        foreach (var (item, line) in savedLines.Zip(fixtureLines))
+        var productsWithoutPicture = OrdersToSave
+            .SelectMany(lines => lines)
+            .Where(line => line.PictureUri is null)
+            .Select(line => line.CatalogItemId)
+            .ToHashSet();
+        var itemsWithoutPicture = orders
+            .SelectMany(order => order.OrderItems)
+            .Where(item => productsWithoutPicture.Contains(item.ItemOrdered.CatalogItemId));
+        foreach (var item in itemsWithoutPicture)
         {
-            if (line.PictureUri is null)
-            {
-                context.Entry(item.ItemOrdered).Property(nameof(CatalogItemOrdered.PictureUri)).CurrentValue = null;
-            }
+            context.Entry(item.ItemOrdered).Property(nameof(CatalogItemOrdered.PictureUri)).CurrentValue = null;
         }
     }
 
