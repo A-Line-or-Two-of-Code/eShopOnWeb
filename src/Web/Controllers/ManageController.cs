@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using Ardalis.GuardClauses;
 using Microsoft.AspNetCore.Authentication;
@@ -25,6 +26,8 @@ public class ManageController : Controller
 
     private const string AuthenticatorUriFormat = "otpauth://totp/{0}:{1}?secret={2}&issuer={0}&digits=6";
     private const string RecoveryCodesKey = nameof(RecoveryCodesKey);
+    // Matches the 20 random bytes Identity uses for its own security stamps.
+    private const int SecurityStampByteLength = 20;
 
     public ManageController(
       UserManager<ApplicationUser> userManager,
@@ -425,10 +428,29 @@ public class ManageController : Controller
             return View(model);
         }
 
-        await _userManager.SetTwoFactorEnabledAsync(user, true);
-        _logger.LogInformation("User with ID {UserId} has enabled 2FA with an authenticator app.", user.Id);
+        // The flag and a new security stamp are only staged on the loaded user here. Recovery-code
+        // generation makes the request's single save, so the flag, the stamp and the codes are
+        // stored together or not at all. A failure can never leave two-factor on without codes,
+        // replace live codes, or enable two-factor while other sessions keep their old stamp.
+        // The stamp is an opaque value that Identity only compares for equality.
+        var wasTwoFactorEnabled = user.TwoFactorEnabled;
+        var previousSecurityStamp = user.SecurityStamp;
+        user.TwoFactorEnabled = true;
+        user.SecurityStamp = Convert.ToHexString(RandomNumberGenerator.GetBytes(SecurityStampByteLength));
         var recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
-        TempData[RecoveryCodesKey] = (recoveryCodes ?? throw new InvalidOperationException("No recovery codes were generated.")).ToArray();
+        if (recoveryCodes == null)
+        {
+            // Undo the staged values so no later save in this request can persist them.
+            user.TwoFactorEnabled = wasTwoFactorEnabled;
+            user.SecurityStamp = previousSecurityStamp;
+            _logger.LogWarning("Saving 2FA recovery codes failed for user with ID {UserId}; two-factor setting left unchanged.", user.Id);
+            ModelState.AddModelError(string.Empty, "Recovery codes could not be saved. Please try again.");
+            await LoadSharedKeyAndQrCodeUriAsync(user, model);
+            return View(model);
+        }
+
+        _logger.LogInformation("User with ID {UserId} has enabled 2FA with an authenticator app.", user.Id);
+        TempData[RecoveryCodesKey] = recoveryCodes.ToArray();
 
         return RedirectToAction(nameof(ShowRecoveryCodes));
     }

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Saves orders the way the pre-upgrade app did: compiled for .NET 6 against EF Core 6, with the
+    pre-upgrade order and catalog mappings. The .NET 10 reader test then checks what it saved.
+    This project is not part of eShopOnWeb.sln, so the solution build never compiles an
+    end-of-life framework or the old EF Core packages; tests/UpgradeChecks/run-stored-order-check.sh
+    builds and runs it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <RootNamespace>Microsoft.eShopWeb.UpgradeChecks.StoredOrderWriter</RootNamespace>
+    <!-- Matches ApplicationCore and Infrastructure: EF Core infers required columns from nullability. -->
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- Targeting .NET 6 is the point of this program, so the end-of-life warning carries no news. -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Ardalis.GuardClauses" Version="4.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="6.0.8" />
+    <!-- EF Core 6.0.8 resolves SqlClient 2.1.4, which has a known vulnerability; 2.1.7 is the patched release. -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="2.1.7" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\..\src\ApplicationCore\Entities\**\*.cs" Link="Linked\ApplicationCore\Entities\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\src\ApplicationCore\Interfaces\IAggregateRoot.cs" Link="Linked\ApplicationCore\Interfaces\IAggregateRoot.cs" />
+    <Compile Include="..\..\..\src\Infrastructure\Data\CatalogContext.cs" Link="Linked\Infrastructure\Data\CatalogContext.cs" />
+    <Compile Include="..\..\..\src\Infrastructure\Data\Migrations\*.cs" Link="Linked\Infrastructure\Data\Migrations\%(Filename)%(Extension)" />
+    <!-- The .NET 10 upgrade changed these three mappings; PreUpgradeConfig holds the versions the old app used. -->
+    <Compile Include="..\..\..\src\Infrastructure\Data\Config\*.cs"
+             Exclude="..\..\..\src\Infrastructure\Data\Config\CatalogItemConfiguration.cs;..\..\..\src\Infrastructure\Data\Config\OrderConfiguration.cs;..\..\..\src\Infrastructure\Data\Config\OrderItemConfiguration.cs"
+             Link="Linked\Infrastructure\Data\Config\%(Filename)%(Extension)" />
+    <Compile Include="..\..\IntegrationTests\UpgradeChecks\StoredOrderManifest.cs" Link="Linked\StoredOrderManifest.cs" />
+  </ItemGroup>
+
+</Project>

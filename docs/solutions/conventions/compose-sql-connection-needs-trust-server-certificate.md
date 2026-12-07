@@ -28,7 +28,7 @@ Add `TrustServerCertificate=True;` only to the Docker connection strings in `src
 
 ## Why it matters
 
-Both hosts only log a seeding failure and keep listening. A stack that answers on 5106 and 5200 can still fail every catalog and sign-in request. The LocalDB strings in the default `appsettings.json` files were not changed or checked on Linux, so treat them as unverified on Windows.
+The two seeding steps fail differently. Outside `Development`, which includes the Compose `Docker` environment, a host stops when it cannot prepare the identity database, so a failed TLS handshake there shows as a stopped container. A catalog seeding failure is only logged in every environment, and the host keeps listening. A stack that answers on 5106 and 5200 can therefore still fail every catalog request, and in `Development` every sign-in request as well. The LocalDB strings in the default `appsettings.json` files were not changed or checked on Linux, so treat them as unverified on Windows.
 
 ## Evidence
 
