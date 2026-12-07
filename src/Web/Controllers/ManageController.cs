@@ -524,10 +524,32 @@ public class ManageController : Controller
             throw new ApplicationException($"Cannot generate recovery codes for user with ID '{user.Id}' as they do not have 2FA enabled.");
         }
 
-        var recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
+        IEnumerable<string>? recoveryCodes;
+        string failureKind = "failed result";
+        try
+        {
+            recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
+        }
+        catch (DbUpdateException exception)
+        {
+            // The Identity store turns only concurrency conflicts into a failed result; other rejected
+            // writes throw. A relational save runs in one transaction, so nothing was stored.
+            failureKind = exception.GetType().Name;
+            recoveryCodes = null;
+        }
+
+        if (recoveryCodes == null)
+        {
+            // The new codes stay pending in the store and cannot be withdrawn through UserManager, so this
+            // path must make no further save in the request; the request scope discards the pending codes.
+            _logger.LogWarning("Saving new 2FA recovery codes failed ({FailureKind}) for user with ID {UserId}.", failureKind, user.Id);
+            ModelState.AddModelError(string.Empty, "Recovery codes could not be saved. Please try again.");
+            return View(nameof(GenerateRecoveryCodes));
+        }
+
         _logger.LogInformation("User with ID {UserId} has generated new 2FA recovery codes.", user.Id);
 
-        var model = new ShowRecoveryCodesViewModel { RecoveryCodes = (recoveryCodes ?? throw new InvalidOperationException("No recovery codes were generated.")).ToArray() };
+        var model = new ShowRecoveryCodesViewModel { RecoveryCodes = recoveryCodes.ToArray() };
 
         return View(nameof(ShowRecoveryCodes), model);
     }
