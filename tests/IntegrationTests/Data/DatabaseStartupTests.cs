@@ -147,10 +147,10 @@ public class DatabaseStartupTests
         Assert.True(shouldServe);
     }
 
-    // The seeding host ignores a failed demo user creation and still assigns the
-    // administrator role, so that role alone must not count as seeded.
+    // An operator may remove the demo user from an initialized database; restarting
+    // only the waiting host must still serve.
     [Fact]
-    public async Task WaitModeOnARelationalDatabaseWaitsUntilTheDemoUserExists()
+    public async Task WaitModeOnAnInitializedDatabaseServesAfterTheDemoUserWasRemoved()
     {
         await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
         await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
@@ -159,9 +159,9 @@ public class DatabaseStartupTests
         await databases.AddAdminInAdministratorsRoleAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
-            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
 
-        Assert.False(shouldServe);
+        Assert.True(shouldServe);
     }
 
     // Identity migrations are applied before the seeding host creates the sample users,

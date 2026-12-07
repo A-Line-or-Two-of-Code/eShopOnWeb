@@ -118,7 +118,7 @@ The stack starts in this order:
 
 - The `sqlserver` service runs the `mcr.microsoft.com/mssql/server:2022-latest` image. Its health check logs in with `sqlcmd` and runs `SELECT 1`. An open port is not enough, because SQL Server opens the port before it accepts logins. The first start can take a minute or more.
 - Web and the Public API start only after that health check passes. If SQL Server never becomes healthy, Compose reports that the dependency failed and does not start them.
-- Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe` and checks the database until the migrations are applied, the catalog has items, the demo user exists, and the sample administrator has its role. After each check that fails, it waits 5 seconds before the next one, and it serves requests only once a check succeeds. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
+- Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe` and checks the database until the migrations are applied, the catalog has items, and the sample administrator has its role. Web gives the administrator that role only after it has created the demo user, so on a first start that role also shows the demo user exists. A later restart of the Public API alone does not need the demo user. After each check that fails, it waits 5 seconds before the next one, and it serves requests only once a check succeeds. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
 
 That SQL Server image is published for amd64 only. `docker-compose.yml` sets `platform: linux/amd64` for it, so on Apple Silicon and other arm64 machines Docker must be able to emulate amd64. Docker Desktop can do this, and it runs slower.
 
@@ -132,9 +132,10 @@ The databases live inside the `sqlserver` container, because Compose mounts no v
 
 These steps have not been tested against a running container. Stop at the first step that fails, and do not run `docker-compose up` with the new version until every step before it has succeeded.
 
-1. With the old version still checked out and its stack running, save a copy of the whole old container as an image. You can start that image again if anything below goes wrong.
+1. With the old version still checked out and its stack running, stop Web and the Public API, so no order or account change lands after the backup. Also close any other program that writes to SQL Server through port 1433. Keep them stopped until step 4 shows your rows in the new server. Then save a copy of the whole old container as an image. You can start that image again if anything below goes wrong.
 
     ```
+    docker compose stop eshopwebmvc eshoppublicapi
     old="$(docker compose ps -q sqlserver)"
     docker commit "$old" eshop-sqlserver-before-upgrade
     ```
@@ -151,7 +152,7 @@ These steps have not been tested against a running container. Stop at the first 
     done
     ```
 
-3. Update to this version. Start only SQL Server, so Web does not seed the empty databases, and restore the two backups into it. Only the application databases are restored; the new server keeps its own system databases.
+3. Update to this version. Start only SQL Server, so Web and the Public API stay stopped and Web does not seed the empty databases, and restore the two backups into it. Only the application databases are restored; the new server keeps its own system databases.
 
     ```
     docker compose up -d --wait sqlserver
@@ -162,7 +163,7 @@ These steps have not been tested against a running container. Stop at the first 
     done
     ```
 
-4. Check that your rows came back, then start the rest of the stack.
+4. Check that the counts match your old data in both databases. Only then start the rest of the stack, which starts Web and the Public API again.
 
     ```
       -Q "SELECT COUNT(*) FROM [Microsoft.eShopOnWeb.CatalogDb].dbo.Catalog; SELECT COUNT(*) FROM [Microsoft.eShopOnWeb.Identity].dbo.AspNetUsers"'
