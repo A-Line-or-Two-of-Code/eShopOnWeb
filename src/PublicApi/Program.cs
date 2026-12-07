@@ -128,25 +128,11 @@ var app = builder.Build();
 
 app.Logger.LogInformation("PublicApi App created...");
 
-app.Logger.LogInformation("Seeding Database...");
-
-using (var scope = app.Services.CreateScope())
+var databaseSeedingMode = DatabaseStartup.ModeFrom(app.Configuration);
+if (!await DatabaseStartup.RunAsync(app.Services, databaseSeedingMode, app.Logger, app.Lifetime.ApplicationStopping))
 {
-    var scopedProvider = scope.ServiceProvider;
-    try
-    {
-        var catalogContext = scopedProvider.GetRequiredService<CatalogContext>();
-        await CatalogContextSeed.SeedAsync(catalogContext, app.Logger);
-
-        var userManager = scopedProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var roleManager = scopedProvider.GetRequiredService<RoleManager<IdentityRole>>();
-        var identityContext = scopedProvider.GetRequiredService<AppIdentityDbContext>();
-        await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager);
-    }
-    catch (Exception ex)
-    {
-        app.Logger.LogError(ex, "An error occurred seeding the DB.");
-    }
+    Environment.ExitCode = 1;
+    return;
 }
 
 if (app.Environment.IsDevelopment())
