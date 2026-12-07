@@ -15,7 +15,15 @@ public class OrderItemConfiguration : IEntityTypeConfiguration<OrderItem>
             io.Property(cio => cio.ProductName)
                 .HasMaxLength(50)
                 .IsRequired();
+
+            io.Property(cio => cio.PictureUri)
+                .IsRequired(false);
         });
+
+        // The ItemOrdered columns were created nullable; keeping the owned item optional
+        // matches the existing schema, and the required ProductName marks whether it exists.
+        builder.Navigation(i => i.ItemOrdered)
+            .IsRequired(false);
 
         builder.Property(oi => oi.UnitPrice)
             .IsRequired(true)
