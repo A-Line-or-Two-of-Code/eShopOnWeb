@@ -8,29 +8,31 @@
 # RUN COMMAND (the app listens on port 8080; outside Development it needs a private signing key,
 # the same one PublicApi uses, and creates no sample accounts, so pass the private administrator settings).
 #
-# The app also needs an identity database on a SQL Server it can reach. The default connection string
-# points to Windows LocalDB, which a Linux container cannot use, and outside Development the app stops
-# when it cannot prepare the identity database. On startup it applies the identity migrations and then
-# creates the administrator, so the SQL Server must meet all of these conditions:
-#  - The login can create the Microsoft.eShopOnWeb.Identity database, or owns (db_owner) an existing one.
+# The app also needs two databases on a SQL Server it can reach: the catalog database, which holds the
+# products and the baskets, and the identity database. The default connection strings point to Windows
+# LocalDB, which a Linux container cannot use. On startup the app applies the catalog migrations and adds
+# the sample products, then applies the identity migrations and creates the administrator. Outside
+# Development it stops when it cannot prepare the identity database. When it cannot prepare the catalog
+# database, it only logs the error and keeps running, but the home page catalog, the basket and sign-in
+# with a basket cookie then fail. So the SQL Server must meet all of these conditions:
+#  - The login can create the Microsoft.eShopOnWeb.CatalogDb and Microsoft.eShopOnWeb.Identity databases,
+#    or owns (db_owner) existing ones.
 #  - The connection passes the certificate check. The check runs inside the Web container, so trusting a
 #    private certificate authority on the host is not enough. Build an image FROM web, tagged
 #    web-private-ca, that, as root, copies the authority's PEM certificate into
 #    /usr/local/share/ca-certificates/ under a .crt name and runs update-ca-certificates, then switches
 #    back to USER $APP_UID. Run web-private-ca in place of web in the docker run command below.
 #    Do not turn the check off instead.
-#  - ESHOP_ADMIN_EMAIL is unused in that database, or already belongs to an administrator. The app creates
+#  - ESHOP_ADMIN_EMAIL is unused in the identity database, or already belongs to an administrator. The app creates
 #    a new administrator with ESHOP_ADMIN_PASSWORD. It leaves an existing administrator and its password
 #    unchanged, so in that case sign in with that administrator's current password.
-# This command sets only the identity database. CatalogConnection keeps its LocalDB default. The app starts,
-# creates the administrator and shows the sign-in page. But everything that reads the catalog database
-# fails until you also set ConnectionStrings__CatalogConnection: the home page catalog, the basket, the
-# basket count in the page header after sign-in, and sign-in itself when the browser has a basket cookie.
+# The command below sets both connection strings, ConnectionStrings__CatalogConnection and
+# ConnectionStrings__IdentityConnection, to the same server and login.
 # Inside the container, "localhost" is the container itself, so use a host name the container can reach.
 # If SQL Server runs in another container, put both on a private Docker network: add --network <network>
 # to docker run, use the SQL Server container's name as <host>, and do not publish its port.
 # Only for a disposable local test server with a self-signed certificate and throwaway data, add
-# "TrustServerCertificate=True;" to the connection string. It skips the check that the app reached the
+# "TrustServerCertificate=True;" to both connection strings. It skips the check that the app reached the
 # right server, so never use it for a server that holds real accounts.
 #
 # docker-compose is a local sample only: its SQL Server uses a password published in this repository and
@@ -47,10 +49,11 @@
 #  export Authentication__JwtSigningKey="$ESHOP_JWT_SIGNING_KEY" \
 #    Identity__Administrator__Email="$ESHOP_ADMIN_EMAIL" \
 #    Identity__Administrator__Password="$ESHOP_ADMIN_PASSWORD" \
+#    ConnectionStrings__CatalogConnection="Server=<host>,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=<login>;Password=$ESHOP_SQL_PASSWORD;" \
 #    ConnectionStrings__IdentityConnection="Server=<host>,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=<login>;Password=$ESHOP_SQL_PASSWORD;"
 #  docker run --name eshopweb --rm -it -p 5106:8080 -e Authentication__JwtSigningKey \
 #    -e Identity__Administrator__Email -e Identity__Administrator__Password \
-#    -e ConnectionStrings__IdentityConnection web
+#    -e ConnectionStrings__CatalogConnection -e ConnectionStrings__IdentityConnection web
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /app
 
