@@ -3,29 +3,19 @@
 using System;
 using System.Data.Common;
 using System.Linq;
-using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Text.Encodings.Web;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.Infrastructure.Identity;
 using Microsoft.eShopWeb.Web.Controllers;
-using Microsoft.eShopWeb.Web.Services;
 using Microsoft.eShopWeb.Web.ViewModels.Manage;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using Moq;
 using Xunit;
+using static Microsoft.eShopWeb.IntegrationTests.Identity.AuthenticatorSetupTestHarness;
 
 namespace Microsoft.eShopWeb.IntegrationTests.Identity;
 
@@ -35,7 +25,6 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
 {
     private const string UserId = "ef-store-user";
     private const string Email = "ef-store-user@example.com";
-    private const string RecoveryCodesTempDataKey = "RecoveryCodesKey";
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
 
@@ -55,7 +44,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext();
-        var controller = CreateController(context);
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
@@ -64,7 +53,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.Equal(10, shownCodes.Length);
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(readContext);
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.True(saved.TwoFactorEnabled);
@@ -80,7 +69,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext(new ConcurrentAccountEditInterceptor(UserId));
-        var controller = CreateController(context);
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         Assert.IsType<ViewResult>(result);
@@ -88,7 +77,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesTempDataKey));
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(readContext);
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.False(saved.TwoFactorEnabled);
@@ -105,7 +94,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     private async Task SeedUserAsync()
     {
         using var context = CreateContext();
-        using var userManager = CreateUserManager(context);
+        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
         var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
         Assert.True((await userManager.CreateAsync(user)).Succeeded);
         Assert.True((await userManager.ResetAuthenticatorKeyAsync(user)).Succeeded);
@@ -115,59 +104,6 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     {
         using var context = CreateContext();
         return await context.Users.Where(user => user.Id == UserId).Select(user => user.SecurityStamp).SingleAsync();
-    }
-
-    private static UserManager<ApplicationUser> CreateUserManager(AppIdentityDbContext context) =>
-        new AcceptingAuthenticatorCodeUserManager(new UserStore<ApplicationUser>(context));
-
-    private static ManageController CreateController(AppIdentityDbContext context)
-    {
-        var userManager = CreateUserManager(context);
-        var signInManager = new Mock<SignInManager<ApplicationUser>>(
-            userManager,
-            Mock.Of<IHttpContextAccessor>(),
-            Mock.Of<IUserClaimsPrincipalFactory<ApplicationUser>>(),
-            Options.Create(new IdentityOptions()),
-            Mock.Of<ILogger<SignInManager<ApplicationUser>>>(),
-            Mock.Of<IAuthenticationSchemeProvider>(),
-            Mock.Of<IUserConfirmation<ApplicationUser>>());
-
-        var httpContext = new DefaultHttpContext
-        {
-            User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, UserId) }, "Test"))
-        };
-
-        return new ManageController(
-            userManager,
-            signInManager.Object,
-            Mock.Of<IEmailSender>(),
-            Mock.Of<IAppLogger<ManageController>>(),
-            UrlEncoder.Default)
-        {
-            ControllerContext = new ControllerContext { HttpContext = httpContext },
-            TempData = new TempDataDictionary(httpContext, Mock.Of<ITempDataProvider>())
-        };
-    }
-
-    // Replaces only the time-based code check; every write goes through the real Identity logic and store.
-    private sealed class AcceptingAuthenticatorCodeUserManager : UserManager<ApplicationUser>
-    {
-        public AcceptingAuthenticatorCodeUserManager(IUserStore<ApplicationUser> store)
-            : base(
-                store,
-                Microsoft.Extensions.Options.Options.Create(new IdentityOptions()),
-                new PasswordHasher<ApplicationUser>(),
-                Array.Empty<IUserValidator<ApplicationUser>>(),
-                Array.Empty<IPasswordValidator<ApplicationUser>>(),
-                new UpperInvariantLookupNormalizer(),
-                new IdentityErrorDescriber(),
-                Mock.Of<IServiceProvider>(),
-                Mock.Of<ILogger<UserManager<ApplicationUser>>>())
-        {
-        }
-
-        public override Task<bool> VerifyTwoFactorTokenAsync(ApplicationUser user, string tokenProvider, string token)
-            => Task.FromResult(true);
     }
 
     // When the setup save is about to run with recovery codes staged, another request changes the
@@ -196,10 +132,6 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
 
             return result;
         }
-
-        private static bool StagesRecoveryCodes(ChangeTracker changeTracker) =>
-            changeTracker.Entries<IdentityUserToken<string>>()
-                .Any(entry => entry.State is EntityState.Added or EntityState.Modified);
 
         private static void AddParameter(DbCommand command, string name, string value)
         {
