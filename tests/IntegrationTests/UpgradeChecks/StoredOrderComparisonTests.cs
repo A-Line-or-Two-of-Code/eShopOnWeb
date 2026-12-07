@@ -12,15 +12,19 @@ public class StoredOrderComparisonTests
 {
     private const int OrderA = 1;
     private const int OrderB = 2;
+    private const int OrderC = 3;
+    private const string BuyerWithTwoOrders = "buyer-with-two-orders";
+    private const string BuyerWithOneOrder = "buyer-with-one-order";
+    private const string BuyerPath = "CustomerOrdersWithItemsSpecification";
 
     private static readonly IReadOnlyList<RecordedOrder> RecordedOrders = new[]
     {
-        new RecordedOrder(OrderA, 2, new[]
+        new RecordedOrder(OrderA, BuyerWithTwoOrders, 2, new[]
         {
             new RecordedLine(11, 101, "Red Mug", "http://catalogbaseurltobereplaced/images/products/1.png"),
             new RecordedLine(12, 102, "Blue Shirt", "http://catalogbaseurltobereplaced/images/products/2.png")
         }),
-        new RecordedOrder(OrderB, 2, new[]
+        new RecordedOrder(OrderB, BuyerWithTwoOrders, 2, new[]
         {
             new RecordedLine(21, 201, "Green Hoodie", "http://catalogbaseurltobereplaced/images/products/3.png"),
             new RecordedLine(22, 202, "Black Cap", "http://catalogbaseurltobereplaced/images/products/4.png")
@@ -181,12 +185,159 @@ public class StoredOrderComparisonTests
         Assert.Contains("no orders", mismatch);
     }
 
+    private static readonly IReadOnlyList<RecordedOrder> BuyerPathRecordedOrders = RecordedOrders
+        .Append(new RecordedOrder(OrderC, BuyerWithOneOrder, 1, new[]
+        {
+            new RecordedLine(31, 301, "White Sock", "http://catalogbaseurltobereplaced/images/products/5.png")
+        }))
+        .ToList();
+
+    [Fact]
+    public void BuyerPathOrdersAsRecordedMatch()
+    {
+        Assert.Empty(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, BuyerPathReloadedAsRecorded()));
+    }
+
+    [Fact]
+    public void BuyerPathReturningOneOfTheBuyersTwoOrdersReportsTheOtherAsNotFound()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        reloaded[BuyerWithTwoOrders] = reloaded[BuyerWithTwoOrders].Where(order => order.OrderId != OrderB).ToList();
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.StartsWith($"{BuyerPath}, buyer {BuyerWithTwoOrders}: ", mismatch);
+        Assert.Contains($"Order {OrderB}: not found", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathReturningAnotherBuyersOrderIsReported()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        var otherBuyersOrder = reloaded[BuyerWithTwoOrders].Single(order => order.OrderId == OrderA);
+        reloaded[BuyerWithOneOrder] = reloaded[BuyerWithOneOrder].Append(otherBuyersOrder).ToList();
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.StartsWith($"{BuyerPath}, buyer {BuyerWithOneOrder}: ", mismatch);
+        Assert.Contains($"Order {OrderA}: returned but not recorded for this buyer", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathReturningAnOrderTheWriterNeverRecordedIsReported()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        var unrecordedOrder = new ReloadedOrder(99, new List<ReloadedLine>());
+        reloaded[BuyerWithOneOrder] = reloaded[BuyerWithOneOrder].Append(unrecordedOrder).ToList();
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.StartsWith($"{BuyerPath}, buyer {BuyerWithOneOrder}: ", mismatch);
+        Assert.Contains("Order 99: returned but not recorded for this buyer", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathReturningTheSameOrderTwiceIsReportedOnce()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        var repeatedOrder = reloaded[BuyerWithOneOrder].Single();
+        reloaded[BuyerWithOneOrder] = new List<ReloadedOrder> { repeatedOrder, repeatedOrder };
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.StartsWith($"{BuyerPath}, buyer {BuyerWithOneOrder}: ", mismatch);
+        Assert.Contains($"Order {OrderC}: returned 2 times", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathReturningNothingForABuyerReportsEachOfTheirOrdersAsNotFound()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        reloaded.Remove(BuyerWithTwoOrders);
+
+        var mismatches = StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded);
+
+        Assert.Equal(2, mismatches.Count);
+        Assert.Contains(mismatches, m => m == $"{BuyerPath}, buyer {BuyerWithTwoOrders}: Order {OrderA}: not found.");
+        Assert.Contains(mismatches, m => m == $"{BuyerPath}, buyer {BuyerWithTwoOrders}: Order {OrderB}: not found.");
+    }
+
+    [Fact]
+    public void BuyerPathNullItemOrderedIsReportedAsMissingWithTheBuyerLabel()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        reloaded[BuyerWithTwoOrders] = reloaded[BuyerWithTwoOrders]
+            .Select(order => order.OrderId == OrderB
+                ? order with { Lines = order.Lines.Select(line => line.OrderItemId == 22 ? line with { ItemOrdered = null } : line).ToList() }
+                : order)
+            .ToList();
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.Equal($"{BuyerPath}, buyer {BuyerWithTwoOrders}: Order {OrderB}, line 22: ItemOrdered is missing.", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathProductNameDifferenceIsReportedOnceWithTheBuyerLabel()
+    {
+        var reloaded = BuyerPathReloadedAsRecorded();
+        reloaded[BuyerWithOneOrder] = reloaded[BuyerWithOneOrder]
+            .Select(order => ReplaceLine(order, 31, item => item with { ProductName = "Other" }))
+            .ToList();
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(BuyerPathRecordedOrders, reloaded));
+
+        Assert.StartsWith($"{BuyerPath}, buyer {BuyerWithOneOrder}: Order {OrderC}, line 31", mismatch);
+        Assert.Contains("ProductName", mismatch);
+    }
+
+    [Fact]
+    public void BuyerPathWithNoRecordedOrdersIsReportedInsteadOfPassing()
+    {
+        var mismatch = Assert.Single(StoredOrderComparison.FindBuyerPathMismatches(
+            new List<RecordedOrder>(),
+            new Dictionary<string, IReadOnlyList<ReloadedOrder>>()));
+
+        Assert.StartsWith($"{BuyerPath}: ", mismatch);
+        Assert.Contains("no orders", mismatch);
+    }
+
+    [Fact]
+    public void LabelReadPathPrefixesEachMismatchWithTheReadPath()
+    {
+        var labelled = StoredOrderComparison.LabelReadPath(
+            "OrderWithItemsByIdSpec",
+            new[] { "Order 1: not found.", "Order 2, line 21: missing." });
+
+        Assert.Equal(
+            new[] { "OrderWithItemsByIdSpec: Order 1: not found.", "OrderWithItemsByIdSpec: Order 2, line 21: missing." },
+            labelled);
+    }
+
+    private static Dictionary<string, IReadOnlyList<ReloadedOrder>> BuyerPathReloadedAsRecorded()
+    {
+        var reloadedById = BuyerPathRecordedOrders.ToDictionary(
+            order => order.OrderId,
+            order => new ReloadedOrder(
+                order.OrderId,
+                order.Lines
+                    .Select(line => new ReloadedLine(
+                        line.OrderItemId,
+                        new ReloadedItemOrdered(line.CatalogItemId, line.ProductName, line.PictureUri)))
+                    .ToList()));
+        return BuyerPathRecordedOrders
+            .GroupBy(order => order.BuyerId)
+            .ToDictionary(
+                buyer => buyer.Key,
+                buyer => (IReadOnlyList<ReloadedOrder>)buyer.Select(order => reloadedById[order.OrderId]).ToList());
+    }
+
     private const int NullPictureOrderItemId = 31;
 
     // One order whose second line was stored with no picture.
     private static readonly IReadOnlyList<RecordedOrder> RecordedOrdersWithNullPicture = new[]
     {
-        new RecordedOrder(OrderA, 2, new[]
+        new RecordedOrder(OrderA, BuyerWithOneOrder, 2, new[]
         {
             new RecordedLine(11, 101, "Red Mug", "http://catalogbaseurltobereplaced/images/products/1.png"),
             new RecordedLine(NullPictureOrderItemId, 207, ".NET Bot Gift Card", null)
