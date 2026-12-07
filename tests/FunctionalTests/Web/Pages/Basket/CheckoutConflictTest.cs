@@ -48,6 +48,52 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
     }
 
     [Fact]
+    public async Task PostingAnUnboundFormOfAFinishedCheckoutLeavesTheNewBasketAlone()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = true });
+        await SignInAsync(client);
+        await AddCatalogItemToBasketAsync(client, catalogItemId: 2);
+
+        var firstCheckoutPage = await client.GetStringAsync("/Basket/Checkout");
+        var firstToken = WebPageHelpers.GetRequestVerificationToken(firstCheckoutPage);
+        var firstResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(firstToken)));
+        Assert.Contains("/Basket/Success", firstResponse.RequestMessage!.RequestUri!.ToString());
+
+        await AddCatalogItemToBasketAsync(client, catalogItemId: 3);
+        var ordersBeforeRepost = CountOrdersForDemoUser();
+
+        var repostResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(firstToken)));
+
+        Assert.Equal(BasketIndexPath, repostResponse.RequestMessage!.RequestUri!.AbsolutePath);
+        Assert.Equal(ordersBeforeRepost, CountOrdersForDemoUser());
+        Assert.Contains(GetDemoUserBasketCatalogItemIds(), id => id == 3);
+    }
+
+    [Fact]
+    public async Task CheckoutPostedWithATokenFromAnotherPagePlacesNoOrder()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = true });
+        await SignInAsync(client);
+        await AddCatalogItemToBasketAsync(client, catalogItemId: 3);
+        var ordersBeforePost = CountOrdersForDemoUser();
+        var homePageToken = WebPageHelpers.GetRequestVerificationToken(await client.GetStringAsync("/"));
+
+        var response = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(homePageToken)));
+
+        Assert.Equal(BasketIndexPath, response.RequestMessage!.RequestUri!.AbsolutePath);
+        Assert.Equal(ordersBeforePost, CountOrdersForDemoUser());
+        Assert.Contains(GetDemoUserBasketCatalogItemIds(), id => id == 3);
+    }
+
+    /// <summary>A checkout post built by hand, with no basket field, as older clients sent it.</summary>
+    private static List<KeyValuePair<string, string>> BuildUnboundCheckoutForm(string token) =>
+    [
+        new("Items[0].Id", "2"),
+        new("Items[0].Quantity", "1"),
+        new(WebPageHelpers.TokenTag, token)
+    ];
+
+    [Fact]
     public async Task CheckoutOfABasketAlreadyCheckedOutRedirectsToTheBasketPage()
     {
         var factory = _factory.WithWebHostBuilder(builder =>
@@ -97,10 +143,10 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
     private static async Task<List<KeyValuePair<string, string>>> GetCheckoutFormAsync(HttpClient client)
     {
         var checkoutPage = await client.GetStringAsync("/Basket/Checkout");
-        var fields = Regex.Matches(checkoutPage, @"<input type=""hidden"" name=""(BasketId|Items\[\d+\]\.(?:Id|Quantity))"" value=""(\d+)""")
+        var fields = Regex.Matches(checkoutPage, @"<input type=""hidden"" name=""(Items\[\d+\]\.(?:Id|Quantity))"" value=""(\d+)""")
             .Select(match => new KeyValuePair<string, string>(match.Groups[1].Value, match.Groups[2].Value))
             .ToList();
-        Assert.Contains(fields, field => field.Key == "BasketId");
+        Assert.NotEmpty(fields);
         fields.Add(new(WebPageHelpers.TokenTag, WebPageHelpers.GetRequestVerificationToken(checkoutPage)));
         return fields;
     }

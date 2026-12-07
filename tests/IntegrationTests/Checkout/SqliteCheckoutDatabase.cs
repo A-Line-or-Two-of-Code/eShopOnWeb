@@ -59,7 +59,10 @@ public sealed class SqliteCheckoutDatabase : IDisposable
         }
     }
 
-    public ICheckoutService CreateCheckoutService(CatalogContext context)
+    public ICheckoutService CreateCheckoutService(CatalogContext context) => CreateCheckoutServiceOn(context);
+
+    /// <summary>Builds checkout the way the app wires it, on any catalog context.</summary>
+    public static ICheckoutService CreateCheckoutServiceOn(CatalogContext context)
     {
         var basketRepository = new EfRepository<Basket>(context);
         var orderService = new OrderService(basketRepository,

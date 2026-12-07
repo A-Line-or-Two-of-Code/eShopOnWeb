@@ -21,18 +21,20 @@ public class EfUnitOfWork : IUnitOfWork
     public async Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default)
     {
+        // The in-memory provider, used when UseOnlyInMemoryDatabase is set, cannot run a
+        // transaction. Each save in the work would commit on its own, so a failure partway
+        // could keep an order beside a basket that can be ordered again. Refuse before any write.
+        if (!_context.Database.IsRelational())
+        {
+            _logger.LogWarning("Refused a transactional write: the catalog database provider does not support transactions.");
+            throw new NotSupportedException(
+                "This operation needs a catalog database that supports transactions. The in-memory database (UseOnlyInMemoryDatabase) does not.");
+        }
+
         // Entities this request loaded earlier can hold values another request has since
         // changed, and EF keeps those values when a later query returns the same rows.
         // Clearing them makes the work read the rows as they stand now.
         _context.ChangeTracker.Clear();
-
-        // The in-memory provider, used when UseOnlyInMemoryDatabase is set, cannot run a
-        // transaction, so there each save in the work commits on its own.
-        if (!_context.Database.IsRelational())
-        {
-            _logger.LogWarning("The catalog database provider does not support transactions; saves run without one.");
-            return await RunTranslatingConflictsAsync(work, cancellationToken);
-        }
 
         // No execution strategy wraps this: the work is not safe to replay, and EF refuses a
         // user transaction if a retrying strategy is ever configured.

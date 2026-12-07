@@ -36,14 +36,11 @@ public class CheckoutModel : PageModel
     public async Task OnGet()
     {
         await SetBasketModelAsync();
+        CheckoutBasketTokenData.SetRenderedBasket(HttpContext, BasketModel.Id);
     }
 
     /// <param name="items">The basket lines and quantities shown on the checkout form.</param>
-    /// <param name="basketId">
-    /// The basket the checkout form was rendered for. It is only compared with the buyer's
-    /// current basket, never used to choose a basket. Posts without it keep the old behaviour.
-    /// </param>
-    public async Task<IActionResult> OnPost(IEnumerable<BasketItemViewModel> items, int? basketId)
+    public async Task<IActionResult> OnPost(IEnumerable<BasketItemViewModel> items)
     {
         try
         {
@@ -54,11 +51,13 @@ public class CheckoutModel : PageModel
                 return BadRequest();
             }
 
-            // A form from an earlier, finished checkout must not order the buyer's next basket.
-            if (basketId.HasValue && basketId.Value != BasketModel.Id)
+            // Only a form rendered for the buyer's current basket may order it. A form from an
+            // earlier, finished checkout, or one not from the checkout page, goes back to review.
+            var reviewedBasketId = CheckoutBasketTokenData.GetPostedBasket(HttpContext);
+            if (reviewedBasketId != BasketModel.Id)
             {
                 _logger.LogWarning("Ignored a checkout form for basket {PostedBasketId}; the current basket is {CurrentBasketId}.",
-                    basketId.Value, BasketModel.Id);
+                    reviewedBasketId?.ToString() ?? "none", BasketModel.Id);
                 return RedirectToPage("/Basket/Index");
             }
 

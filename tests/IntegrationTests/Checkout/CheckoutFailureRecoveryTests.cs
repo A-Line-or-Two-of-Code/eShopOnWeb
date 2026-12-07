@@ -3,8 +3,14 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Exceptions;
+using Microsoft.eShopWeb.Infrastructure;
+using Microsoft.eShopWeb.Infrastructure.Data;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using Xunit;
 
 namespace Microsoft.eShopWeb.IntegrationTests.Checkout;
@@ -95,5 +101,45 @@ public class CheckoutFailureRecoveryTests
         Assert.False(await verifyContext.Orders.AnyAsync());
         var storedBasket = await verifyContext.Baskets.Include(b => b.Items).SingleAsync(b => b.Id == basket.Id);
         Assert.Empty(storedBasket.Items);
+    }
+
+    [Fact]
+    public async Task InMemoryCheckoutDoesNotKeepAnOrderWhenBasketDeleteFails()
+    {
+        // The app's own UseOnlyInMemoryDatabase registration, with the basket delete set to fail.
+        var configuration = new Mock<IConfiguration>();
+        configuration.Setup(c => c["UseOnlyInMemoryDatabase"]).Returns("true");
+        var services = new ServiceCollection();
+        Dependencies.ConfigureServices(configuration.Object, services);
+        services.ConfigureDbContext<CatalogContext>(options => options.AddInterceptors(new FailBasketDeleteInterceptor()));
+        await using var provider = services.BuildServiceProvider();
+
+        const string inMemoryBuyerId = "in-memory-failure-buyer";
+        int basketId;
+        int lineId;
+        await using (var seedScope = provider.CreateAsyncScope())
+        {
+            var seedContext = seedScope.ServiceProvider.GetRequiredService<CatalogContext>();
+            var basket = new Basket(inMemoryBuyerId);
+            basket.AddItem(catalogItemId: 1, unitPrice: 8.50m, quantity: 1);
+            seedContext.Baskets.Add(basket);
+            await seedContext.SaveChangesAsync();
+            basketId = basket.Id;
+            lineId = basket.Items.Single().Id;
+        }
+
+        await using (var requestScope = provider.CreateAsyncScope())
+        {
+            var checkoutService = SqliteCheckoutDatabase.CreateCheckoutServiceOn(
+                requestScope.ServiceProvider.GetRequiredService<CatalogContext>());
+            await Assert.ThrowsAsync<NotSupportedException>(() => checkoutService.CheckoutAsync(basketId,
+                new Dictionary<string, int> { [lineId.ToString()] = 5 }, ShipToAddress));
+        }
+
+        await using var verifyScope = provider.CreateAsyncScope();
+        var verifyContext = verifyScope.ServiceProvider.GetRequiredService<CatalogContext>();
+        Assert.False(await verifyContext.Orders.AnyAsync(o => o.BuyerId == inMemoryBuyerId));
+        var storedBasket = await verifyContext.Baskets.Include(b => b.Items).SingleAsync(b => b.Id == basketId);
+        Assert.Equal(1, storedBasket.Items.Single().Quantity);
     }
 }

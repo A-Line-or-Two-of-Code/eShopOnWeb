@@ -65,6 +65,8 @@ You can also run the samples in Docker (see below).
 
     ```
 
+    The in-memory database cannot run transactions, so checkout is refused in this mode. Checkout saves the order and removes the basket in one transaction, so that a failure partway cannot leave an order beside a basket that can be ordered again.
+
 1. Ensure your connection strings in `appsettings.json` point to a local SQL Server instance.
 1. Ensure the tool EF was already installed. You can find some help [here](https://docs.microsoft.com/ef/core/miscellaneous/cli/dotnet)
 
