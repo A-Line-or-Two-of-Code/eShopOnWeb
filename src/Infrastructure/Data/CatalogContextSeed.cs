@@ -9,51 +9,72 @@ namespace Microsoft.eShopWeb.Infrastructure.Data;
 
 public class CatalogContextSeed
 {
+    private const int DefaultMaxRetries = 10;
+    private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
+
+    public static Task SeedAsync(CatalogContext catalogContext, ILogger logger) =>
+        SeedAsync(catalogContext, logger, DefaultMaxRetries, DefaultRetryDelay);
+
+    /// <summary>
+    /// Migrates and seeds the catalog, retrying transient failures such as a database that is still starting.
+    /// Throws only when the last of <paramref name="maxRetries"/> + 1 attempts fails.
+    /// </summary>
     public static async Task SeedAsync(CatalogContext catalogContext,
         ILogger logger,
-        int retry = 0)
+        int maxRetries,
+        TimeSpan retryDelay)
     {
-        var retryForAvailability = retry;
-        try
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+
+        for (var attempt = 0; ; attempt++)
         {
-            if (catalogContext.Database.IsSqlServer())
+            // A failed save leaves its entities tracked as Added; clearing them
+            // keeps the next attempt from saving that batch a second time.
+            catalogContext.ChangeTracker.Clear();
+            try
             {
-                catalogContext.Database.Migrate();
+                await SeedOnceAsync(catalogContext);
+                return;
             }
-
-            if (!await catalogContext.CatalogBrands.AnyAsync())
+            catch (Exception ex) when (attempt < maxRetries)
             {
-                await catalogContext.CatalogBrands.AddRangeAsync(
-                    GetPreconfiguredCatalogBrands());
-
-                await catalogContext.SaveChangesAsync();
-            }
-
-            if (!await catalogContext.CatalogTypes.AnyAsync())
-            {
-                await catalogContext.CatalogTypes.AddRangeAsync(
-                    GetPreconfiguredCatalogTypes());
-
-                await catalogContext.SaveChangesAsync();
-            }
-
-            if (!await catalogContext.CatalogItems.AnyAsync())
-            {
-                await catalogContext.CatalogItems.AddRangeAsync(
-                    GetPreconfiguredItems());
-
-                await catalogContext.SaveChangesAsync();
+                logger.LogWarning(ex,
+                    "Seeding the catalog failed on attempt {Attempt} of {MaxAttempts}; retrying in {RetryDelay}.",
+                    attempt + 1, maxRetries + 1, retryDelay);
+                await Task.Delay(retryDelay);
             }
         }
-        catch (Exception ex)
-        {
-            if (retryForAvailability >= 10) throw;
+    }
 
-            retryForAvailability++;
-            
-            logger.LogError(ex.Message);
-            await SeedAsync(catalogContext, logger, retryForAvailability);
-            throw;
+    private static async Task SeedOnceAsync(CatalogContext catalogContext)
+    {
+        if (catalogContext.Database.IsSqlServer())
+        {
+            catalogContext.Database.Migrate();
+        }
+
+        if (!await catalogContext.CatalogBrands.AnyAsync())
+        {
+            await catalogContext.CatalogBrands.AddRangeAsync(
+                GetPreconfiguredCatalogBrands());
+
+            await catalogContext.SaveChangesAsync();
+        }
+
+        if (!await catalogContext.CatalogTypes.AnyAsync())
+        {
+            await catalogContext.CatalogTypes.AddRangeAsync(
+                GetPreconfiguredCatalogTypes());
+
+            await catalogContext.SaveChangesAsync();
+        }
+
+        if (!await catalogContext.CatalogItems.AnyAsync())
+        {
+            await catalogContext.CatalogItems.AddRangeAsync(
+                GetPreconfiguredItems());
+
+            await catalogContext.SaveChangesAsync();
         }
     }
 
