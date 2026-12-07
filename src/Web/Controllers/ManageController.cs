@@ -425,10 +425,32 @@ public class ManageController : Controller
             return View(model);
         }
 
-        await _userManager.SetTwoFactorEnabledAsync(user, true);
-        _logger.LogInformation("User with ID {UserId} has enabled 2FA with an authenticator app.", user.Id);
+        // The flag is only staged on the loaded user here. Recovery-code generation makes the
+        // request's single save, so the flag and the codes are stored together or not at all,
+        // and a failure can never leave two-factor on without codes or replace live codes.
+        var wasTwoFactorEnabled = user.TwoFactorEnabled;
+        user.TwoFactorEnabled = true;
         var recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
-        TempData[RecoveryCodesKey] = (recoveryCodes ?? throw new InvalidOperationException("No recovery codes were generated.")).ToArray();
+        if (recoveryCodes == null)
+        {
+            // Undo the staged flag so no later save in this request can persist it.
+            user.TwoFactorEnabled = wasTwoFactorEnabled;
+            _logger.LogWarning("Saving 2FA recovery codes failed for user with ID {UserId}; two-factor setting left unchanged.", user.Id);
+            ModelState.AddModelError(string.Empty, "Recovery codes could not be saved. Please try again.");
+            await LoadSharedKeyAndQrCodeUriAsync(user, model);
+            return View(model);
+        }
+
+        _logger.LogInformation("User with ID {UserId} has enabled 2FA with an authenticator app.", user.Id);
+
+        var stampResult = await _userManager.UpdateSecurityStampAsync(user);
+        if (!stampResult.Succeeded)
+        {
+            // Two-factor and its codes are already saved together; hiding the codes now would leave the user without them.
+            _logger.LogWarning("Refreshing the security stamp failed for user with ID {UserId} after enabling 2FA.", user.Id);
+        }
+
+        TempData[RecoveryCodesKey] = recoveryCodes.ToArray();
 
         return RedirectToAction(nameof(ShowRecoveryCodes));
     }
