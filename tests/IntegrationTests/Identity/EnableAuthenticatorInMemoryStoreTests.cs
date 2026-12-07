@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -106,31 +105,4 @@ public sealed class EnableAuthenticatorInMemoryStoreTests : IDisposable
 
     private static AppIdentityDbContext ResolveContext(AsyncServiceScope scope) =>
         scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>();
-
-    // Just before the setup save runs with recovery codes staged, another request changes the
-    // account's concurrency stamp through its own context, so the setup save works on a stale account.
-    private sealed class ConcurrentAccountEditUserStore : UserStore<ApplicationUser>
-    {
-        private readonly Func<AsyncServiceScope> _createOtherRequestScope;
-
-        public ConcurrentAccountEditUserStore(AppIdentityDbContext context, Func<AsyncServiceScope> createOtherRequestScope)
-            : base(context)
-        {
-            _createOtherRequestScope = createOtherRequestScope;
-        }
-
-        public override async Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken cancellationToken = default)
-        {
-            if (StagesRecoveryCodes(Context.ChangeTracker))
-            {
-                await using var otherRequest = _createOtherRequestScope();
-                var otherContext = ResolveContext(otherRequest);
-                var account = await otherContext.Users.SingleAsync(candidate => candidate.Id == user.Id, cancellationToken);
-                account.ConcurrencyStamp = Guid.NewGuid().ToString();
-                await otherContext.SaveChangesAsync(cancellationToken);
-            }
-
-            return await base.UpdateAsync(user, cancellationToken);
-        }
-    }
 }

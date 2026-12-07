@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.Infrastructure.Identity;
 using Microsoft.eShopWeb.Web.Services;
@@ -471,8 +472,38 @@ public class ManageController : Controller
             throw new ApplicationException($"Unable to load user with ID '{_userManager.GetUserId(User)}'.");
         }
 
-        await _userManager.SetTwoFactorEnabledAsync(user, false);
-        await _userManager.ResetAuthenticatorKeyAsync(user);
+        // The disabled flag is only staged on the loaded user here. The key reset makes the request's
+        // single save, and also rotates the security stamp, so the flag, the new key and the new stamp
+        // are stored together or not at all. A failure can never leave two-factor off with the old key.
+        var wasTwoFactorEnabled = user.TwoFactorEnabled;
+        var previousSecurityStamp = user.SecurityStamp;
+        user.TwoFactorEnabled = false;
+
+        bool saved;
+        string failureKind = "failed result";
+        try
+        {
+            saved = (await _userManager.ResetAuthenticatorKeyAsync(user)).Succeeded;
+        }
+        catch (DbUpdateException exception)
+        {
+            // The Identity store turns only concurrency conflicts into a failed result; other rejected
+            // writes throw. A relational save runs in one transaction, so nothing was stored.
+            failureKind = exception.GetType().Name;
+            saved = false;
+        }
+
+        if (!saved)
+        {
+            // The new key stays pending in the store and cannot be withdrawn through UserManager, so this
+            // path must make no further save in the request; the request scope discards the pending key.
+            user.TwoFactorEnabled = wasTwoFactorEnabled;
+            user.SecurityStamp = previousSecurityStamp;
+            _logger.LogWarning("Saving the authenticator key reset failed ({FailureKind}) for user with ID {UserId}.", failureKind, user.Id);
+            ModelState.AddModelError(string.Empty, "Your authenticator key could not be reset. Please try again.");
+            return View(nameof(ResetAuthenticator));
+        }
+
         _logger.LogInformation("User with id '{UserId}' has reset their authentication app key.", user.Id);
 
         return RedirectToAction(nameof(EnableAuthenticator));
