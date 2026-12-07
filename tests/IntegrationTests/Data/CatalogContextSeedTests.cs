@@ -77,6 +77,23 @@ public class CatalogContextSeedTests
         await AssertSeededCountsAsync(options);
     }
 
+    [Fact]
+    public async Task SeedAsyncKeepsTheCallersPendingChanges()
+    {
+        var options = NewCatalogSeedOptions();
+        await using (var setup = new CatalogContext(options))
+        {
+            await CatalogContextSeed.SeedAsync(setup, NullLogger.Instance);
+        }
+
+        await using var context = new CatalogContext(options);
+        context.CatalogBrands.Add(new CatalogBrand("Pending brand"));
+        await CatalogContextSeed.SeedAsync(context, NullLogger.Instance);
+        await context.SaveChangesAsync();
+
+        Assert.Equal(SeededBrandCount + 1, await context.CatalogBrands.CountAsync());
+    }
+
     private static DbContextOptions<CatalogContext> NewCatalogSeedOptions(params IInterceptor[] interceptors) =>
         new DbContextOptionsBuilder<CatalogContext>()
             .UseInMemoryDatabase($"CatalogContextSeed-{Guid.NewGuid()}")

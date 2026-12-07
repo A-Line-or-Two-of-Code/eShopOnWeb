@@ -28,7 +28,7 @@ Add `TrustServerCertificate=True;` only to the Docker connection strings in `src
 
 ## Why it matters
 
-Both hosts only log a seeding failure and keep listening. A stack that answers on 5106 and 5200 can still fail every catalog and sign-in request. The LocalDB strings in the default `appsettings.json` files were not changed or checked on Linux, so treat them as unverified on Windows.
+Web only logs a seeding failure and keeps listening. Under Compose, the Public API does not seed: it waits for Web's seed and exits if the seed never completes. So a stack that answers on 5106 can still fail every catalog and sign-in request. Check a catalog read and a sign-in on 5106, a catalog read on 5200, and that the Public API container is still running. The LocalDB strings in the default `appsettings.json` files were not changed or checked on Linux, so treat them as unverified on Windows.
 
 ## Evidence
 

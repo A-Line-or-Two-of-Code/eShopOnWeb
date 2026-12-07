@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Entities;
@@ -28,16 +29,22 @@ public class CatalogContextSeed
 
         for (var attempt = 0; ; attempt++)
         {
-            // A failed save leaves its entities tracked as Added; clearing them
-            // keeps the next attempt from saving that batch a second time.
-            catalogContext.ChangeTracker.Clear();
+            var seededEntities = new List<object>();
             try
             {
-                await SeedOnceAsync(catalogContext);
+                await SeedOnceAsync(catalogContext, seededEntities);
                 return;
             }
             catch (Exception ex) when (attempt < maxRetries)
             {
+                // A failed save leaves this attempt's rows tracked as Added. Detaching only
+                // those keeps the next attempt from saving them twice, and leaves any other
+                // changes the caller is tracking in place.
+                foreach (var entity in seededEntities)
+                {
+                    catalogContext.Entry(entity).State = EntityState.Detached;
+                }
+
                 logger.LogWarning(ex,
                     "Seeding the catalog failed on attempt {Attempt} of {MaxAttempts}; retrying in {RetryDelay}.",
                     attempt + 1, maxRetries + 1, retryDelay);
@@ -46,7 +53,7 @@ public class CatalogContextSeed
         }
     }
 
-    private static async Task SeedOnceAsync(CatalogContext catalogContext)
+    private static async Task SeedOnceAsync(CatalogContext catalogContext, List<object> seededEntities)
     {
         if (catalogContext.Database.IsSqlServer())
         {
@@ -55,27 +62,28 @@ public class CatalogContextSeed
 
         if (!await catalogContext.CatalogBrands.AnyAsync())
         {
-            await catalogContext.CatalogBrands.AddRangeAsync(
-                GetPreconfiguredCatalogBrands());
-
-            await catalogContext.SaveChangesAsync();
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredCatalogBrands(), seededEntities);
         }
 
         if (!await catalogContext.CatalogTypes.AnyAsync())
         {
-            await catalogContext.CatalogTypes.AddRangeAsync(
-                GetPreconfiguredCatalogTypes());
-
-            await catalogContext.SaveChangesAsync();
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredCatalogTypes(), seededEntities);
         }
 
         if (!await catalogContext.CatalogItems.AnyAsync())
         {
-            await catalogContext.CatalogItems.AddRangeAsync(
-                GetPreconfiguredItems());
-
-            await catalogContext.SaveChangesAsync();
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredItems(), seededEntities);
         }
+    }
+
+    private static async Task AddAndSaveAsync<TEntity>(CatalogContext catalogContext,
+        IEnumerable<TEntity> entities,
+        List<object> seededEntities) where TEntity : class
+    {
+        var batch = entities.ToList();
+        seededEntities.AddRange(batch);
+        await catalogContext.Set<TEntity>().AddRangeAsync(batch);
+        await catalogContext.SaveChangesAsync();
     }
 
     static IEnumerable<CatalogBrand> GetPreconfiguredCatalogBrands()

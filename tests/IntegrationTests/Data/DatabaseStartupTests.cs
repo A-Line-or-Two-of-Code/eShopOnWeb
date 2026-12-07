@@ -34,6 +34,7 @@ public class DatabaseStartupTests
 
         Assert.False(shouldServe);
         Assert.Equal(0, await CountCatalogItemsAsync(services));
+        Assert.Equal(0, await CountIdentityUsersAndRolesAsync(services));
         Assert.DoesNotContain(SeedingFailureMessage, logger.Messages);
     }
 
@@ -123,6 +124,7 @@ public class DatabaseStartupTests
         {
             await databases.AddCatalogRowAsync();
         }
+        await databases.AddAdminInAdministratorsRoleAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
@@ -137,11 +139,29 @@ public class DatabaseStartupTests
         await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
         await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
         await databases.AddCatalogRowAsync();
+        await databases.AddAdminInAdministratorsRoleAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
 
         Assert.True(shouldServe);
+    }
+
+    // Identity migrations are applied before the seeding host creates the sample users,
+    // so migrated tables alone must not count as seeded.
+    [Fact]
+    public async Task WaitModeOnARelationalDatabaseWaitsUntilTheAdministratorIsInItsRole()
+    {
+        await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
+        await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
+        await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
+        await databases.AddCatalogRowAsync();
+        await databases.CreateIdentityTablesAsync();
+
+        var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.False(shouldServe);
     }
 
     private static IConfiguration DatabaseStartupConfiguration(string? mode)
@@ -229,12 +249,47 @@ public class DatabaseStartupTests
             await database.ExecuteSqlRawAsync("INSERT INTO \"Catalog\" (\"Id\") VALUES (1)");
         }
 
+        // Only the columns the readiness probe joins on, standing in for the Identity schema.
+        public async Task CreateIdentityTablesAsync()
+        {
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database;
+            await database.ExecuteSqlRawAsync(
+                "CREATE TABLE \"AspNetUsers\" (\"Id\" TEXT NOT NULL PRIMARY KEY, \"NormalizedUserName\" TEXT NULL)");
+            await database.ExecuteSqlRawAsync(
+                "CREATE TABLE \"AspNetRoles\" (\"Id\" TEXT NOT NULL PRIMARY KEY, \"NormalizedName\" TEXT NULL)");
+            await database.ExecuteSqlRawAsync(
+                "CREATE TABLE \"AspNetUserRoles\" (\"UserId\" TEXT NOT NULL, \"RoleId\" TEXT NOT NULL)");
+        }
+
+        public async Task AddAdminInAdministratorsRoleAsync()
+        {
+            await CreateIdentityTablesAsync();
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database;
+            await database.ExecuteSqlRawAsync(
+                "INSERT INTO \"AspNetUsers\" (\"Id\", \"NormalizedUserName\") VALUES ('u1', {0})",
+                AppIdentityDbContextSeed.AdminUserName.ToUpperInvariant());
+            await database.ExecuteSqlRawAsync(
+                "INSERT INTO \"AspNetRoles\" (\"Id\", \"NormalizedName\") VALUES ('r1', {0})",
+                BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS.ToUpperInvariant());
+            await database.ExecuteSqlRawAsync(
+                "INSERT INTO \"AspNetUserRoles\" (\"UserId\", \"RoleId\") VALUES ('u1', 'r1')");
+        }
+
         public async ValueTask DisposeAsync()
         {
             await Services.DisposeAsync();
             await _catalogConnection.DisposeAsync();
             await _identityConnection.DisposeAsync();
         }
+    }
+
+    private static async Task<int> CountIdentityUsersAndRolesAsync(IServiceProvider services)
+    {
+        using var scope = services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>();
+        return await context.Users.CountAsync() + await context.Roles.CountAsync();
     }
 
     private sealed class DatabaseStartupRecordingLogger : ILogger

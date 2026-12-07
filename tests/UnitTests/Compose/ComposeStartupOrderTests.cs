@@ -30,6 +30,20 @@ public class ComposeStartupOrderTests
         Assert.Contains("-C", testCommand.Split(' '));
     }
 
+    [Fact]
+    public void SqlServerHealthcheckRunsAQueryAsSaAndFailsOnSqlErrors()
+    {
+        var testCommand = string.Join(" ", Sequence(Mapping(Mapping(ComposeServices, SqlServerService), "healthcheck"), "test")
+            .Children.Select(node => Assert.IsType<YamlScalarNode>(node).Value));
+        var arguments = testCommand.Split(' ');
+
+        Assert.Contains("SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\"", testCommand);
+        Assert.Contains("-U sa", testCommand);
+        Assert.Contains("-Q \"SELECT 1\"", testCommand);
+        Assert.Contains("-b", arguments);
+        Assert.DoesNotContain("-P", arguments);
+    }
+
     [Theory]
     [InlineData(WebService)]
     [InlineData(PublicApiService)]

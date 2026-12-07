@@ -24,8 +24,10 @@ services:
         condition: service_healthy
   sqlserver:
     # This image ships sqlcmd for the login probe below; azure-sql-edge has no
-    # client tools on arm64 and is retired. On arm64 hosts it runs under emulation.
+    # client tools on arm64 and is retired. The image is published for amd64 only,
+    # so arm64 hosts run it under emulation.
     image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
     ports:
       - "1433:1433"
     environment:
@@ -33,8 +35,9 @@ services:
       - ACCEPT_EULA=Y
     healthcheck:
       # A real login, not an open port: the port opens before logins succeed.
-      # -C trusts the container's self-signed certificate.
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"]
+      # -C trusts the container's self-signed certificate. sqlcmd reads the password
+      # from SQLCMDPASSWORD, which keeps it out of the process's command-line arguments.
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -Q \"SELECT 1\" -b -o /dev/null"]
       interval: 10s
       timeout: 5s
       retries: 12

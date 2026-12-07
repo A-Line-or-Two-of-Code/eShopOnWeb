@@ -162,7 +162,8 @@ public static class DatabaseStartup
         {
             return !await HasPendingMigrationsAsync(catalogContext, cancellationToken)
                 && !await HasPendingMigrationsAsync(identityContext, cancellationToken)
-                && await catalogContext.CatalogItems.AnyAsync(cancellationToken);
+                && await catalogContext.CatalogItems.AnyAsync(cancellationToken)
+                && await AdminHasAdministratorsRoleAsync(identityContext, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -171,6 +172,22 @@ public static class DatabaseStartup
             logger.LogDebug(ex, "The database is not ready yet.");
             return false;
         }
+    }
+
+    // Identity seeding adds the administrator to its role as its last write, so that
+    // membership shows the seeding host has created the sample role and users.
+    private static Task<bool> AdminHasAdministratorsRoleAsync(AppIdentityDbContext identityContext,
+        CancellationToken cancellationToken)
+    {
+        var adminUserName = AppIdentityDbContextSeed.AdminUserName.ToUpperInvariant();
+        var administratorsRole = BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS.ToUpperInvariant();
+
+        return (from userRole in identityContext.UserRoles
+                join user in identityContext.Users on userRole.UserId equals user.Id
+                join role in identityContext.Roles on userRole.RoleId equals role.Id
+                where user.NormalizedUserName == adminUserName && role.NormalizedName == administratorsRole
+                select userRole)
+            .AnyAsync(cancellationToken);
     }
 
     // Migration history exists only for relational providers; the in-memory

@@ -116,11 +116,11 @@ The stack starts in this order:
 
 - The `sqlserver` service runs the `mcr.microsoft.com/mssql/server:2022-latest` image. Its health check logs in with `sqlcmd` and runs `SELECT 1`. An open port is not enough, because SQL Server opens the port before it accepts logins. The first start can take a minute or more.
 - Web and the Public API start only after that health check passes. If SQL Server never becomes healthy, Compose reports that the dependency failed and does not start them.
-- Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe`, checks every 5 seconds until the migrations are applied and the catalog has items, and only then serves requests. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
+- Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe` and checks the database until the migrations are applied, the catalog has items, and the sample administrator has its role. After each check that fails, it waits 5 seconds before the next one, and it serves requests only once a check succeeds. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
 
-That SQL Server image has no native arm64 build, so on Apple Silicon and other arm64 machines Docker runs it under emulation, which is slower.
+That SQL Server image is published for amd64 only. `docker-compose.yml` sets `platform: linux/amd64` for it, so on Apple Silicon and other arm64 machines Docker must be able to emulate amd64. Docker Desktop can do this, and it runs slower.
 
-An app that cannot seed the database still answers on its port, so an open port does not prove the stack works. To check the stack, open the catalog at localhost:5106 and sign in. Also check that the Web logs do not contain `An error occurred seeding the DB.`.
+Web still answers on its port after a seeding failure, so an open port does not prove the stack works. To check the stack, open the catalog at localhost:5106 and sign in, and request localhost:5200/api/catalog-items from the Public API. Also check that the Web logs do not contain `An error occurred seeding the DB.`, and that the Public API container is still running.
 
 You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located). Set `ESHOP_JWT_SIGNING_KEY` with the `export` command above first, in the same shell, so both containers get the same key.
 
