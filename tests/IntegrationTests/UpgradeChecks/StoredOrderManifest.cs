@@ -10,7 +10,8 @@ namespace Microsoft.eShopWeb.IntegrationTests.UpgradeChecks;
 /// <summary>What the .NET 6 writer saved, as it recorded it after SaveChanges assigned the Ids.</summary>
 public sealed record StoredOrderManifest(string WriterRuntime, string EfCoreVersion, IReadOnlyList<RecordedOrder> Orders);
 
-public sealed record RecordedOrder(int OrderId, int LineCount, IReadOnlyList<RecordedLine> Lines);
+/// <summary>A saved order; <see cref="BuyerId"/> is the buyer the writer saved it for, which the buyer read path queries by.</summary>
+public sealed record RecordedOrder(int OrderId, string BuyerId, int LineCount, IReadOnlyList<RecordedLine> Lines);
 
 public sealed record RecordedLine(int OrderItemId, int CatalogItemId, string ProductName, string? PictureUri);
 

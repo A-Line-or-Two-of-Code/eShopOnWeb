@@ -15,7 +15,7 @@ using Xunit;
 namespace Microsoft.eShopWeb.IntegrationTests.UpgradeChecks;
 
 // Reads, through the .NET 10 data layer, orders that the .NET 6 writer saved to SQL Server,
-// and fails when any line comes back without its ItemOrdered details or with another line's.
+// both by order id (order details) and by buyer (My Orders), and fails when any line comes back without its ItemOrdered details or with another line's.
 // The in-memory tests cannot show this: EF Core decides whether to build the optional owned
 // ItemOrdered from the columns SQL Server returns. tests/UpgradeChecks/run-stored-order-check.sh
 // runs the writer and then this test; ordinary test runs skip it.
@@ -59,7 +59,23 @@ public class StoredOrderUpgradeCheck
             reloadedByOrderId[recordedOrder.OrderId] = order is null ? null : ToReloadedOrder(order);
         }
 
-        var mismatches = StoredOrderComparison.FindMismatches(manifest.Orders, reloadedByOrderId);
+        // The buyer read gets its own context, as a My Orders request does. The by-id context
+        // already tracks every order and its lines, and EF Core would attach those to the buyer
+        // query's orders, so lines the buyer query failed to load would still appear.
+        using var buyerReadContext = new CatalogContext(options);
+        var buyerOrderRepository = new EfRepository<Order>(buyerReadContext);
+
+        var reloadedByBuyerId = new Dictionary<string, IReadOnlyList<ReloadedOrder>>();
+        foreach (var buyerId in manifest.Orders.Select(order => order.BuyerId).Distinct())
+        {
+            var orders = await buyerOrderRepository.ListAsync(new CustomerOrdersWithItemsSpecification(buyerId));
+            reloadedByBuyerId[buyerId] = orders.Select(ToReloadedOrder).ToList();
+        }
+
+        var mismatches = StoredOrderComparison
+            .LabelReadPath(nameof(OrderWithItemsByIdSpec), StoredOrderComparison.FindMismatches(manifest.Orders, reloadedByOrderId))
+            .Concat(StoredOrderComparison.FindBuyerPathMismatches(manifest.Orders, reloadedByBuyerId))
+            .ToList();
         Assert.True(mismatches.Count == 0, string.Join(Environment.NewLine, mismatches));
     }
 
