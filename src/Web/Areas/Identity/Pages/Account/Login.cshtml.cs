@@ -120,8 +120,8 @@ public class LoginModel : PageModel
                 }
                 catch (TransactionsNotSupportedException transactionsNotSupportedException)
                 {
-                    // Nothing was written. The user is already signed in, so keep the sign-in and
-                    // keep the cookie: the anonymous basket stays reachable after signing out.
+                    // The transfer was refused before any write. The user is already signed in, so
+                    // keep the sign-in and the cookie: the anonymous basket is reachable after sign-out.
                     _logger.LogWarning("Kept the anonymous basket separate at sign-in. {Reason}",
                         transactionsNotSupportedException.Message);
                     return;
