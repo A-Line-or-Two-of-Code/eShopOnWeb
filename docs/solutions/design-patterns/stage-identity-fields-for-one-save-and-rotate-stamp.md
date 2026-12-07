@@ -50,6 +50,8 @@ Three points are easy to miss:
 2. **Undo the staged values when the save fails.** The user object stays tracked for the rest of the request. Any later save would store the staged flag and stamp. Restoring the old values stops that.
 3. **Report a failed result as a retry, not an exception.** A failed save now shows the setup page with an error and the same authenticator key. The user can submit a new code.
 
+The snippet above is the version PR #9 put in the controller. PR #23 moved the staging, the single save and the cleanup into `IdentityAuthenticatorEnrollment` in `src/Infrastructure/Identity/IdentityAuthenticatorEnrollment.cs`. The controller now only builds the form response from its `Enabled` or `SaveFailed` result. Restoring the flag and stamp alone does not stop a later save from writing the staged recovery codes. The service also restores `ConcurrencyStamp` and the recovery-code row's tracking, as `design-patterns/restore-pre-operation-tracking-after-failed-identity-save.md` describes.
+
 A single save is all-or-nothing only when the configured store makes it so. A relational database does. The in-memory provider needs the separate guard that `design-patterns/verify-identity-rollback-per-provider.md` describes.
 
 ## Why it matters
@@ -60,4 +62,4 @@ Using the UserManager setter for each change is the natural pattern, but every s
 
 - PR #9, `src/Web/Controllers/ManageController.cs`: removes the `SetTwoFactorEnabledAsync(user, true)` call. It stages `TwoFactorEnabled` and a new `SecurityStamp` before `GenerateNewTwoFactorRecoveryCodesAsync`, and restores both when the result is null. Its comment says the change prevents a failure that would "enable two-factor while other sessions keep their old stamp". The constant `SecurityStampByteLength = 20` carries the comment "Matches the 20 random bytes Identity uses for its own security stamps."
 - PR #9, `tests/IntegrationTests/Identity/EnableAuthenticatorEfStoreTests.cs`: `SuccessfulSetupSavesFlagAndTheCodesShownToTheUser` checks that the saved stamp changed. `ConflictingSaveLeavesFlagStampAndCodesUnchanged` checks that the flag, the stamp and the codes are all unchanged after a conflicting save. Both tests read the account back through a fresh SQLite context.
-- PR #9, `tests/UnitTests/Web/Controllers/ManageControllerTests/EnableAuthenticator.cs`: `RetryAfterFailedSaveEnablesTwoFactorWithShownCodes` shows that a fresh request after a failed save completes setup with the same authenticator key.
+- PR #9, `tests/UnitTests/Web/Controllers/ManageControllerTests/EnableAuthenticator.cs`: `RetryAfterFailedSaveEnablesTwoFactorWithShownCodes` showed that a fresh request after a failed save completes setup with the same authenticator key. PR #23 moved that check to `EnrollmentRetryAfterConflictSavesTheCodesItReturns` in `tests/IntegrationTests/Identity/EnableAuthenticatorEfStoreTests.cs`.

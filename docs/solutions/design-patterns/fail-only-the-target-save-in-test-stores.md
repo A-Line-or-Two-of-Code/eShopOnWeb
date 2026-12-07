@@ -41,6 +41,8 @@ The store should also commit staged changes only when `UpdateAsync` succeeds. Th
 
 A switch that fails every write looks stricter, but it hides the defect a combined-save test exists to catch: a write that sneaks in before the combined save. When you narrow the failure, a stray earlier write succeeds and shows up in the saved state, and the test fails. This applies to any fake store used to prove that two writes happen in one save.
 
+The `EnableAuthenticator` unit tests no longer use the fake store. Enabling the authenticator moved into `IdentityAuthenticatorEnrollment`, and those controller tests check only the form response. `RecordingUserStore` remains for the `ResetAuthenticator` tests, which use its `FailAuthenticatorKeySave` switch; no test sets `FailSave` now. The rule lives on in `tests/IntegrationTests/Identity/EnableAuthenticatorEfStoreTests.cs`: `ConcurrentAccountEditInterceptor` and `ThrowOnceOnRecoveryCodeSaveInterceptor` fail only the save that carries recovery codes, through `StagesRecoveryCodes`, and the tests read what the real SQLite store kept. `EnrollmentSaveCountingInterceptor` checks that enrollment saves once.
+
 A fake store still proves only how the controller behaves. Whether the real database rolls back is a separate question. Tests against each configured provider answer it, as `design-patterns/verify-identity-rollback-per-provider.md` describes.
 
 ## Evidence

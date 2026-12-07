@@ -39,7 +39,8 @@ internal static class ManageControllerTestFactory
             signInManager.Object,
             Mock.Of<IEmailSender>(),
             Mock.Of<IAppLogger<ManageController>>(),
-            UrlEncoder.Default)
+            UrlEncoder.Default,
+            Mock.Of<IAuthenticatorEnrollment>())
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext },
             TempData = new TempDataDictionary(httpContext, Mock.Of<ITempDataProvider>())
