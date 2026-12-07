@@ -5,6 +5,8 @@ services:
      - ASPNETCORE_ENVIRONMENT=Docker
      - ASPNETCORE_URLS=http://+:8080
      - Authentication__JwtSigningKey=${ESHOP_JWT_SIGNING_KEY:?Set ESHOP_JWT_SIGNING_KEY to a random value of at least 32 bytes}
+     - Identity__Administrator__Email=${ESHOP_ADMIN_EMAIL:?Set ESHOP_ADMIN_EMAIL to the email of the administrator to create}
+     - Identity__Administrator__Password=${ESHOP_ADMIN_PASSWORD:?Set ESHOP_ADMIN_PASSWORD to a private password for that administrator}
    ports:
      - "5106:8080"
    volumes:
