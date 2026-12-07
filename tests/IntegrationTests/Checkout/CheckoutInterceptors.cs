@@ -110,6 +110,61 @@ public sealed class FailBasketDeleteInterceptor : SaveChangesInterceptor
     }
 }
 
+/// <summary>
+/// Holds a save that inserts a basket until <paramref name="release"/> completes, after
+/// signalling <paramref name="reached"/>. Two requests held this way have both read "no basket"
+/// before either inserts one.
+/// </summary>
+public sealed class HoldBasketInsertInterceptor : SaveChangesInterceptor
+{
+    private readonly TaskCompletionSource _reached;
+    private readonly Task _release;
+
+    public HoldBasketInsertInterceptor(TaskCompletionSource reached, Task release)
+    {
+        _reached = reached;
+        _release = release;
+    }
+
+    public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context!.ChangeTracker.Entries<Basket>().Any(e => e.State == EntityState.Added))
+        {
+            _reached.TrySetResult();
+            await _release;
+        }
+        return result;
+    }
+}
+
+/// <summary>
+/// Fails a save that inserts a basket with a <see cref="DbUpdateException"/> that is not a
+/// duplicate-key violation, after running <paramref name="beforeFailing"/>.
+/// </summary>
+public sealed class FailBasketInsertInterceptor : SaveChangesInterceptor
+{
+    private readonly Func<Task> _beforeFailing;
+
+    public FailBasketInsertInterceptor(Func<Task> beforeFailing)
+    {
+        _beforeFailing = beforeFailing;
+    }
+
+    public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context!.ChangeTracker.Entries<Basket>().Any(e => e.State == EntityState.Added))
+        {
+            await _beforeFailing();
+            throw new DbUpdateException("Injected basket insert failure that is not a duplicate key.");
+        }
+        return result;
+    }
+}
+
 public sealed class InjectedCheckoutFailureException : Exception
 {
     public InjectedCheckoutFailureException() : base("Injected failure before the basket delete.")
