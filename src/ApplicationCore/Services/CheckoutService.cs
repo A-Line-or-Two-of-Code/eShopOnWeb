@@ -37,7 +37,8 @@ public class CheckoutService : ICheckoutService
         }
         catch (ConcurrencyConflictException)
         {
-            // A zero-row update or delete means another request already checked this basket out.
+            // A zero-row update or delete means another request changed or removed this basket or
+            // one of its lines, for example by checking it out. Nothing from this attempt commits.
             throw new BasketNotFoundException(basketId);
         }
 
@@ -49,8 +50,9 @@ public class CheckoutService : ICheckoutService
 
     /// <summary>
     /// The quantity save comes first because it writes the basket row, which locks it until
-    /// commit: the order is then built from every item committed before the lock, and an item
-    /// added after it waits and then fails instead of being deleted with the basket.
+    /// commit: the order is then built from every item committed before the lock. An item added
+    /// after it waits until checkout commits, then either fails or lands in a new basket,
+    /// instead of being deleted with this one.
     /// </summary>
     private async Task<EmptyBasketOnCheckoutException?> PlaceOrderAsync(int basketId,
         Dictionary<string, int> quantities,

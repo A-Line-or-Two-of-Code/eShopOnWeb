@@ -76,8 +76,10 @@ public class CheckoutModel : PageModel
         }
         catch (BasketNotFoundException basketNotFoundException)
         {
-            // Another request already checked this basket out, so its order exists.
-            _logger.LogWarning(basketNotFoundException.Message);
+            // The basket is gone, or another request changed or removed it or one of its lines
+            // while this checkout ran; nothing from this checkout was saved.
+            _logger.LogWarning("Checkout of basket {BasketId} found the basket missing or changed by another request; redirected to the basket page. {Reason}",
+                BasketModel.Id, basketNotFoundException.Message);
             return RedirectToPage("/Basket/Index");
         }
 
