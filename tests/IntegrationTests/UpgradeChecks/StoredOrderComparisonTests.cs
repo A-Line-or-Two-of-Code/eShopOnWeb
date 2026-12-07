@@ -181,8 +181,103 @@ public class StoredOrderComparisonTests
         Assert.Contains("no orders", mismatch);
     }
 
-    private static Dictionary<int, ReloadedOrder?> ReloadedAsRecorded() =>
-        RecordedOrders.ToDictionary(
+    private const int NullPictureOrderItemId = 31;
+
+    // One order whose second line was stored with no picture.
+    private static readonly IReadOnlyList<RecordedOrder> RecordedOrdersWithNullPicture = new[]
+    {
+        new RecordedOrder(OrderA, 2, new[]
+        {
+            new RecordedLine(11, 101, "Red Mug", "http://catalogbaseurltobereplaced/images/products/1.png"),
+            new RecordedLine(NullPictureOrderItemId, 207, ".NET Bot Gift Card", null)
+        })
+    };
+
+    [Fact]
+    public void ManifestWithOnlyPictureUrlsIsReportedAsMissingANullPictureLine()
+    {
+        Assert.NotNull(StoredOrderComparison.DescribeMissingNullPictureLine(RecordedOrders));
+    }
+
+    [Fact]
+    public void ManifestWithANullPictureLineIsAccepted()
+    {
+        Assert.Null(StoredOrderComparison.DescribeMissingNullPictureLine(RecordedOrdersWithNullPicture));
+    }
+
+    [Fact]
+    public void EmptyManifestIsReportedAsMissingANullPictureLine()
+    {
+        Assert.NotNull(StoredOrderComparison.DescribeMissingNullPictureLine(new List<RecordedOrder>()));
+    }
+
+    [Fact]
+    public void RecordedNullPictureReloadedAsNullMatches()
+    {
+        var reloaded = ReloadedAsRecorded(RecordedOrdersWithNullPicture);
+
+        Assert.Empty(StoredOrderComparison.FindMismatches(RecordedOrdersWithNullPicture, reloaded));
+    }
+
+    [Fact]
+    public void RecordedNullPictureReloadedWithAUrlIsReportedOnce()
+    {
+        var reloaded = ReloadedAsRecorded(RecordedOrdersWithNullPicture);
+        reloaded[OrderA] = ReplaceLine(reloaded[OrderA]!, NullPictureOrderItemId,
+            item => item with { PictureUri = "http://catalogbaseurltobereplaced/images/products/7.png" });
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindMismatches(RecordedOrdersWithNullPicture, reloaded));
+
+        Assert.Contains($"Order {OrderA}, line {NullPictureOrderItemId}", mismatch);
+        Assert.Contains("PictureUri", mismatch);
+    }
+
+    [Fact]
+    public void RecordedNullPictureLineReloadedWithoutItemOrderedIsReportedAsMissing()
+    {
+        var reloaded = ReloadedAsRecorded(RecordedOrdersWithNullPicture);
+        var order = reloaded[OrderA]!;
+        reloaded[OrderA] = order with
+        {
+            Lines = order.Lines
+                .Select(line => line.OrderItemId == NullPictureOrderItemId ? line with { ItemOrdered = null } : line)
+                .ToList()
+        };
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindMismatches(RecordedOrdersWithNullPicture, reloaded));
+
+        Assert.Contains($"Order {OrderA}, line {NullPictureOrderItemId}", mismatch);
+        Assert.Contains("ItemOrdered is missing", mismatch);
+    }
+
+    [Fact]
+    public void RecordedNullPictureLineReloadedWithAnotherCatalogItemIdIsReported()
+    {
+        var reloaded = ReloadedAsRecorded(RecordedOrdersWithNullPicture);
+        reloaded[OrderA] = ReplaceLine(reloaded[OrderA]!, NullPictureOrderItemId, item => item with { CatalogItemId = 101 });
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindMismatches(RecordedOrdersWithNullPicture, reloaded));
+
+        Assert.Contains($"line {NullPictureOrderItemId}", mismatch);
+        Assert.Contains("CatalogItemId", mismatch);
+    }
+
+    [Fact]
+    public void RecordedNullPictureLineReloadedWithAnotherProductNameIsReported()
+    {
+        var reloaded = ReloadedAsRecorded(RecordedOrdersWithNullPicture);
+        reloaded[OrderA] = ReplaceLine(reloaded[OrderA]!, NullPictureOrderItemId, item => item with { ProductName = "Red Mug" });
+
+        var mismatch = Assert.Single(StoredOrderComparison.FindMismatches(RecordedOrdersWithNullPicture, reloaded));
+
+        Assert.Contains($"line {NullPictureOrderItemId}", mismatch);
+        Assert.Contains("ProductName", mismatch);
+    }
+
+    private static Dictionary<int, ReloadedOrder?> ReloadedAsRecorded() => ReloadedAsRecorded(RecordedOrders);
+
+    private static Dictionary<int, ReloadedOrder?> ReloadedAsRecorded(IReadOnlyList<RecordedOrder> recordedOrders) =>
+        recordedOrders.ToDictionary(
             order => order.OrderId,
             order => (ReloadedOrder?)new ReloadedOrder(
                 order.OrderId,
