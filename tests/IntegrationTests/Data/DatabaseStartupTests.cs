@@ -5,7 +5,10 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.eShopWeb.ApplicationCore.Entities;
 using Microsoft.eShopWeb.Infrastructure.Data;
 using Microsoft.eShopWeb.Infrastructure.Identity;
@@ -97,6 +100,50 @@ public class DatabaseStartupTests
         Assert.Contains(DatabaseStartup.ModeConfigurationKey, error.Message);
     }
 
+    // The in-memory provider has no migrations, so these cases use SQLite to drive the
+    // pending-migrations checks and the "table not created yet" path of the readiness probe.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task WaitModeOnARelationalDatabaseServesOnlyOnceBothAreMigratedAndTheCatalogHasItems(
+        bool catalogMigrated, bool identityMigrated, bool catalogHasItems)
+    {
+        await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
+        if (catalogMigrated)
+        {
+            await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
+        }
+        if (identityMigrated)
+        {
+            await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
+        }
+        if (catalogHasItems)
+        {
+            await databases.AddCatalogRowAsync();
+        }
+
+        var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.False(shouldServe);
+    }
+
+    [Fact]
+    public async Task WaitModeOnARelationalDatabaseServesWhenBothAreMigratedAndTheCatalogHasItems()
+    {
+        await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
+        await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
+        await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
+        await databases.AddCatalogRowAsync();
+
+        var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.True(shouldServe);
+    }
+
     private static IConfiguration DatabaseStartupConfiguration(string? mode)
     {
         var values = new Dictionary<string, string?>();
@@ -126,6 +173,68 @@ public class DatabaseStartupTests
         using var scope = services.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<CatalogContext>();
         return await context.Set<CatalogItem>().CountAsync();
+    }
+
+    /// <summary>
+    /// Two empty SQLite databases, one per context, kept open for the test. Migration history is
+    /// written with the provider's own history scripts, so no SQL Server migration has to run here.
+    /// </summary>
+    private sealed class DatabaseStartupSqliteDatabases : IAsyncDisposable
+    {
+        private readonly SqliteConnection _catalogConnection;
+        private readonly SqliteConnection _identityConnection;
+
+        private DatabaseStartupSqliteDatabases(SqliteConnection catalogConnection, SqliteConnection identityConnection)
+        {
+            _catalogConnection = catalogConnection;
+            _identityConnection = identityConnection;
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddDbContext<CatalogContext>(o => o.UseSqlite(catalogConnection));
+            services.AddDbContext<AppIdentityDbContext>(o => o.UseSqlite(identityConnection));
+            Services = services.BuildServiceProvider();
+        }
+
+        public ServiceProvider Services { get; }
+
+        public static async Task<DatabaseStartupSqliteDatabases> CreateAsync()
+        {
+            var catalogConnection = new SqliteConnection("DataSource=:memory:");
+            var identityConnection = new SqliteConnection("DataSource=:memory:");
+            await catalogConnection.OpenAsync();
+            await identityConnection.OpenAsync();
+            return new DatabaseStartupSqliteDatabases(catalogConnection, identityConnection);
+        }
+
+        public async Task MarkAllMigrationsAppliedAsync<TContext>() where TContext : DbContext
+        {
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<TContext>().Database;
+            var history = database.GetService<IHistoryRepository>();
+            await database.ExecuteSqlRawAsync(history.GetCreateScript());
+            foreach (var migrationId in database.GetMigrations())
+            {
+                await database.ExecuteSqlRawAsync(history.GetInsertScript(new HistoryRow(migrationId, "test")));
+            }
+        }
+
+        // The readiness probe only asks whether the catalog table holds a row,
+        // so a one-column table is enough to stand in for the seeded catalog.
+        public async Task AddCatalogRowAsync()
+        {
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<CatalogContext>().Database;
+            await database.ExecuteSqlRawAsync("CREATE TABLE \"Catalog\" (\"Id\" INTEGER NOT NULL)");
+            await database.ExecuteSqlRawAsync("INSERT INTO \"Catalog\" (\"Id\") VALUES (1)");
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Services.DisposeAsync();
+            await _catalogConnection.DisposeAsync();
+            await _identityConnection.DisposeAsync();
+        }
     }
 
     private sealed class DatabaseStartupRecordingLogger : ILogger
