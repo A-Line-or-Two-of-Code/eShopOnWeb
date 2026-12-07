@@ -132,7 +132,7 @@ public class CheckoutFailureRecoveryTests
         {
             var checkoutService = SqliteCheckoutDatabase.CreateCheckoutServiceOn(
                 requestScope.ServiceProvider.GetRequiredService<CatalogContext>());
-            await Assert.ThrowsAsync<NotSupportedException>(() => checkoutService.CheckoutAsync(basketId,
+            await Assert.ThrowsAsync<TransactionsNotSupportedException>(() => checkoutService.CheckoutAsync(basketId,
                 new Dictionary<string, int> { [lineId.ToString()] = 5 }, ShipToAddress));
         }
 

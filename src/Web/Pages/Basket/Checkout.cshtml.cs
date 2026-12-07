@@ -31,6 +31,8 @@ public class CheckoutModel : PageModel
         _logger = logger;
     }
 
+    public const string CheckoutUnavailableMessage = "Checkout is not available on this site right now. Your basket has not been changed.";
+
     public BasketViewModel BasketModel { get; set; } = new BasketViewModel();
 
     public async Task OnGet()
@@ -61,6 +63,14 @@ public class CheckoutModel : PageModel
                 return RedirectToPage("/Basket/Index");
             }
 
+            // An empty basket has nothing to order; checking here keeps that redirect even where
+            // the database refuses checkout writes.
+            if (!BasketModel.Items.Any())
+            {
+                _logger.LogWarning("Checkout of basket {BasketId} found it empty; redirected to the basket page.", BasketModel.Id);
+                return RedirectToPage("/Basket/Index");
+            }
+
             var updateModel = items.ToDictionary(b => b.Id.ToString(), b => b.Quantity);
             await _checkoutService.CheckoutAsync(BasketModel.Id,
                 updateModel,
@@ -80,6 +90,14 @@ public class CheckoutModel : PageModel
             _logger.LogWarning("Checkout of basket {BasketId} found the basket missing or changed by another request; redirected to the basket page. {Reason}",
                 BasketModel.Id, basketNotFoundException.Message);
             return RedirectToPage("/Basket/Index");
+        }
+        catch (TransactionsNotSupportedException transactionsNotSupportedException)
+        {
+            // Nothing was written. Show the basket again with the reason instead of an error page.
+            _logger.LogWarning(transactionsNotSupportedException.Message);
+            ModelState.AddModelError(string.Empty, CheckoutUnavailableMessage);
+            CheckoutBasketTokenData.SetRenderedBasket(HttpContext, BasketModel.Id);
+            return Page();
         }
 
         return RedirectToPage("Success");

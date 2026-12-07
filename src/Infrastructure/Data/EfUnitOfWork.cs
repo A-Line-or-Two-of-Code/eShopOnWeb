@@ -27,7 +27,7 @@ public class EfUnitOfWork : IUnitOfWork
         if (!_context.Database.IsRelational())
         {
             _logger.LogWarning("Refused a transactional write: the catalog database provider does not support transactions.");
-            throw new NotSupportedException(
+            throw new TransactionsNotSupportedException(
                 "This operation needs a catalog database that supports transactions. The in-memory database (UseOnlyInMemoryDatabase) does not.");
         }
 

@@ -26,16 +26,10 @@ public class TestApplication : WebApplicationFactory<IBasketViewModelService>
     {
         builder.UseEnvironment(_environment);
 
-        using (var catalogContext = new CatalogContext(CreateCatalogOptions(new DbContextOptionsBuilder<CatalogContext>())))
-        {
-            catalogContext.Database.EnsureCreated();
-        }
-
         // Add mock/test services to the builder here
         builder.ConfigureServices(services =>
         {
-            services.AddScoped(sp => CreateCatalogOptions(
-                new DbContextOptionsBuilder<CatalogContext>().UseApplicationServiceProvider(sp)));
+            ConfigureCatalogDatabase(services);
             services.AddScoped(sp =>
             {
                 // Replace SQLite with in-memory database for tests
@@ -47,6 +41,21 @@ public class TestApplication : WebApplicationFactory<IBasketViewModelService>
         });
 
         return base.CreateHost(builder);
+    }
+
+    /// <summary>
+    /// Registers the catalog database. These registrations run after the app's own and after
+    /// ConfigureTestServices, so a fixture that needs another catalog database overrides this.
+    /// </summary>
+    protected virtual void ConfigureCatalogDatabase(IServiceCollection services)
+    {
+        using (var catalogContext = new CatalogContext(CreateCatalogOptions(new DbContextOptionsBuilder<CatalogContext>())))
+        {
+            catalogContext.Database.EnsureCreated();
+        }
+
+        services.AddScoped(sp => CreateCatalogOptions(
+            new DbContextOptionsBuilder<CatalogContext>().UseApplicationServiceProvider(sp)));
     }
 
     public override async ValueTask DisposeAsync()
