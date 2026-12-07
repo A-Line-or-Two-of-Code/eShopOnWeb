@@ -30,26 +30,39 @@ public class SampleAccountsOutsideDevelopmentTest : IClassFixture<SampleAccounts
     [Fact]
     public async Task RegisteringTheSampleAdminWithTheSamplePasswordCreatesNoUserAndCannotSignIn()
     {
-        await PostFormAsync("/identity/account/register", new Dictionary<string, string>
-        {
-            ["Email"] = SampleAccounts.AdminUserName,
-            ["Password"] = AuthorizationConstants.DEFAULT_PASSWORD,
-            ["ConfirmPassword"] = AuthorizationConstants.DEFAULT_PASSWORD
-        });
+        var client = CreateClient();
+        var withSamplePassword = await RegisterAsync(client, SampleAccounts.AdminUserName, AuthorizationConstants.DEFAULT_PASSWORD);
+        var withOtherPassword = await RegisterAsync(client, SampleAccounts.AdminUserName, "Someone-Else-Password-1!");
 
+        Assert.Equal(HttpStatusCode.OK, withSamplePassword.StatusCode);
+        Assert.Contains("cannot use the password published in the source code", await withSamplePassword.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, withOtherPassword.StatusCode);
+        Assert.Contains("is reserved for the published sample account", await withOtherPassword.Content.ReadAsStringAsync());
         using (var scope = _application.Services.CreateScope())
         {
             var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             Assert.Null(await userManager.FindByNameAsync(SampleAccounts.AdminUserName));
         }
 
-        var loginResponse = await PostFormAsync("/identity/account/login", new Dictionary<string, string>
-        {
-            ["Email"] = SampleAccounts.AdminUserName,
-            ["Password"] = AuthorizationConstants.DEFAULT_PASSWORD
-        });
+        var loginResponse = await LogInAsync(client, SampleAccounts.AdminUserName, AuthorizationConstants.DEFAULT_PASSWORD);
 
-        Assert.NotEqual(new Uri("/", UriKind.Relative), loginResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+        Assert.Contains("Invalid login attempt.", await loginResponse.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task AnOrdinaryAccountRegistersAndSignsInThroughTheSameForms()
+    {
+        const string password = "Ordinary-Shopper-Password-1!";
+        var email = $"shopper-{Guid.NewGuid()}@example.com";
+
+        var registerResponse = await RegisterAsync(CreateClient(), email, password);
+        var loginResponse = await LogInAsync(CreateClient(), email, password);
+
+        Assert.Equal(HttpStatusCode.Redirect, registerResponse.StatusCode);
+        Assert.Equal(new Uri("/", UriKind.Relative), registerResponse.Headers.Location);
+        Assert.Equal(HttpStatusCode.Redirect, loginResponse.StatusCode);
+        Assert.Equal(new Uri("/", UriKind.Relative), loginResponse.Headers.Location);
     }
 
     [Fact]
@@ -82,16 +95,36 @@ public class SampleAccountsOutsideDevelopmentTest : IClassFixture<SampleAccounts
         Assert.Contains(AuthorizationConstants.DEFAULT_PASSWORD, await response.Content.ReadAsStringAsync());
     }
 
-    private async Task<HttpResponseMessage> PostFormAsync(string path, Dictionary<string, string> fields)
+    private HttpClient CreateClient() =>
+        _application.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    // The field names are the ones the Razor forms bind: the page models read them into their Input property.
+    private static Task<HttpResponseMessage> RegisterAsync(HttpClient client, string email, string password) =>
+        PostFormAsync(client, "/identity/account/register", new Dictionary<string, string>
+        {
+            ["Input.Email"] = email,
+            ["Input.Password"] = password,
+            ["Input.ConfirmPassword"] = password
+        });
+
+    private static Task<HttpResponseMessage> LogInAsync(HttpClient client, string email, string password) =>
+        PostFormAsync(client, "/identity/account/login", new Dictionary<string, string>
+        {
+            ["Input.Email"] = email,
+            ["Input.Password"] = password
+        });
+
+    private static async Task<HttpResponseMessage> PostFormAsync(
+        HttpClient client, string path, Dictionary<string, string> fields)
     {
-        var page = await _client.GetAsync(path);
+        var page = await client.GetAsync(path);
         page.EnsureSuccessStatusCode();
         var form = new Dictionary<string, string>(fields)
         {
             [WebPageHelpers.TokenTag] = WebPageHelpers.GetRequestVerificationToken(await page.Content.ReadAsStringAsync())
         };
 
-        var response = await _client.PostAsync(path, new FormUrlEncodedContent(form));
+        var response = await client.PostAsync(path, new FormUrlEncodedContent(form));
         Assert.NotEqual(HttpStatusCode.BadRequest, response.StatusCode);
         return response;
     }

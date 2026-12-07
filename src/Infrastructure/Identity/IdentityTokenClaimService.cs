@@ -33,7 +33,8 @@ public class IdentityTokenClaimService : ITokenClaimsService
             // the API's sample-account check reads this claim.
             new Claim(ClaimTypes.Name, user.UserName ?? userName),
             // Lets the API refuse a sample account's tokens issued before its published password was removed.
-            new Claim(SampleAccountSessions.SecurityStampClaimType, await _userManager.GetSecurityStampAsync(user))
+            new Claim(SampleAccountSessions.TokenStampClaimType,
+                SampleAccountSessions.TokenStampOf(await _userManager.GetSecurityStampAsync(user)))
         };
 
         foreach (var role in roles)

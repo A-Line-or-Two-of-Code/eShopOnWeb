@@ -44,7 +44,7 @@ public class RevokeAuthenticationEvents : CookieAuthenticationEvents
         }
 
         if (context.Principal is not null
-            && await SampleAccountSessions.IsRefusedAsync(context.Principal, _environment.EnvironmentName, _userManager))
+            && await SampleAccountSessions.IsCookieRefusedAsync(context.Principal, _environment.EnvironmentName, _userManager))
         {
             _logger.LogInformation("Refused a sample account session issued before its published password was removed.");
             await RejectAsync(context);

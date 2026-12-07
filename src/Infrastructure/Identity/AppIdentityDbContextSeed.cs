@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -29,7 +30,7 @@ public class AppIdentityDbContextSeed
             identityDbContext.Database.Migrate();
         }
 
-        await EnsureAdministratorsRoleAsync(roleManager);
+        await EnsureAdministratorsRoleAsync(identityDbContext, roleManager);
 
         if (SampleSecrets.AreAllowedIn(environmentName))
         {
@@ -42,20 +43,40 @@ public class AppIdentityDbContextSeed
 
         if (administrator is not null)
         {
-            await ProvisionAdministratorAsync(userManager, administrator);
+            await ProvisionAdministratorAsync(identityDbContext, userManager, administrator);
         }
     }
 
-    private static async Task EnsureAdministratorsRoleAsync(RoleManager<IdentityRole> roleManager)
+    // Web and PublicApi seed the same database at startup, so the other host may create the role first. The
+    // database then refuses the second insert, either as a failed result or as an exception from its unique index.
+    private static async Task EnsureAdministratorsRoleAsync(
+        AppIdentityDbContext identityDbContext, RoleManager<IdentityRole> roleManager)
     {
-        if (!await roleManager.RoleExistsAsync(AdministratorsRole))
+        if (await roleManager.RoleExistsAsync(AdministratorsRole))
         {
-            var result = await roleManager.CreateAsync(new IdentityRole(AdministratorsRole));
-            // Web and PublicApi seed the same database at startup, so the other host may have created it first.
-            if (!result.Succeeded && !await roleManager.RoleExistsAsync(AdministratorsRole))
+            return;
+        }
+
+        var role = new IdentityRole(AdministratorsRole);
+        IdentityResult result;
+        try
+        {
+            result = await roleManager.CreateAsync(role);
+        }
+        catch (DbUpdateException)
+        {
+            // Stop tracking the refused insert, so later saves do not try it again.
+            identityDbContext.Entry(role).State = EntityState.Detached;
+            if (await roleManager.RoleExistsAsync(AdministratorsRole))
             {
-                EnsureSucceeded(result, $"create the '{AdministratorsRole}' role");
+                return;
             }
+            throw;
+        }
+
+        if (!result.Succeeded && !await roleManager.RoleExistsAsync(AdministratorsRole))
+        {
+            EnsureSucceeded(result, $"create the '{AdministratorsRole}' role");
         }
     }
 
@@ -108,6 +129,8 @@ public class AppIdentityDbContextSeed
     // Anyone could sign in with the published password on an earlier deployment and change it, so a changed
     // password does not prove the operator holds the sample administrator. Outside Development it stops being an
     // administrator, and its security stamp changes so its existing sessions and tokens end.
+    // Both changes go to the database in one save. Two saves could leave the role removed with the old stamp, and
+    // a restart would then see no role to remove and never change the stamp.
     private static async Task RevokeSampleAdministratorAsync(
         AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager)
     {
@@ -117,28 +140,40 @@ public class AppIdentityDbContextSeed
             return;
         }
 
-        var stampBefore = await userManager.GetSecurityStampAsync(admin);
-        var result = await userManager.RemoveFromRoleAsync(admin, AdministratorsRole);
-        if (result.Succeeded)
-        {
-            result = await userManager.UpdateSecurityStampAsync(admin);
-        }
+        var normalizedRole = userManager.NormalizeName(AdministratorsRole);
+        var membership = await (
+            from userRole in identityDbContext.UserRoles
+            join role in identityDbContext.Roles on userRole.RoleId equals role.Id
+            where userRole.UserId == admin.Id && role.NormalizedName == normalizedRole
+            select userRole).SingleAsync();
+        identityDbContext.UserRoles.Remove(membership);
+        admin.SecurityStamp = NewSecurityStamp();
+        admin.ConcurrencyStamp = Guid.NewGuid().ToString();
 
-        if (!result.Succeeded)
+        try
+        {
+            await identityDbContext.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
         {
             // Web and PublicApi seed the same database at startup, so the other host may have done this first.
-            // Only a stored row that is still an administrator with its old stamp is a failure.
-            await identityDbContext.Entry(admin).ReloadAsync();
-            if (await userManager.IsInRoleAsync(admin, AdministratorsRole)
-                || await userManager.GetSecurityStampAsync(admin) == stampBefore)
+            // Only a stored row that is still an administrator is a failure.
+            identityDbContext.ChangeTracker.Clear();
+            var stored = await userManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            if (stored is not null && await userManager.IsInRoleAsync(stored, AdministratorsRole))
             {
-                EnsureSucceeded(result, $"revoke the administrator role of '{SampleAccounts.AdminUserName}'");
+                throw;
             }
         }
     }
 
+    // The same shape as the stamps ASP.NET Core Identity generates: random, and readable only as a value to compare.
+    private static string NewSecurityStamp() => Convert.ToHexString(RandomNumberGenerator.GetBytes(20));
+
     private static async Task ProvisionAdministratorAsync(
-        UserManager<ApplicationUser> userManager, AdministratorProvisioning administrator)
+        AppIdentityDbContext identityDbContext,
+        UserManager<ApplicationUser> userManager,
+        AdministratorProvisioning administrator)
     {
         var user = await userManager.FindByNameAsync(administrator.Email);
         if (user is null)
@@ -146,7 +181,24 @@ public class AppIdentityDbContextSeed
             user = new ApplicationUser { UserName = administrator.Email, Email = administrator.Email };
             EnsureSucceeded(await userManager.CreateAsync(user, administrator.Password),
                 $"create the administrator configured in '{AdministratorProvisioning.EmailKey}'");
-            await EnsureInAdministratorsRoleAsync(userManager, user);
+            try
+            {
+                await EnsureInAdministratorsRoleAsync(userManager, user);
+            }
+            catch (Exception roleFailure)
+            {
+                // A user left without the role would be refused on the next start as an existing account that is
+                // not an administrator, so a failed attempt deletes the user it created.
+                try
+                {
+                    await DeleteUserAsync(identityDbContext, userManager, user.Id);
+                }
+                catch (Exception cleanupFailure)
+                {
+                    throw new AggregateException(roleFailure, cleanupFailure);
+                }
+                throw;
+            }
             return;
         }
 
@@ -158,6 +210,19 @@ public class AppIdentityDbContextSeed
             throw new InvalidOperationException(
                 $"The user named in '{AdministratorProvisioning.EmailKey}' already exists and is not an " +
                 "administrator, so it was not made one. Configure an email that no account uses.");
+        }
+    }
+
+    private static async Task DeleteUserAsync(
+        AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager, string userId)
+    {
+        // Drops the refused role insert, so the delete below does not try it again, and reads the user as stored.
+        identityDbContext.ChangeTracker.Clear();
+        var stored = await userManager.FindByIdAsync(userId);
+        if (stored is not null)
+        {
+            EnsureSucceeded(await userManager.DeleteAsync(stored),
+                $"delete the administrator configured in '{AdministratorProvisioning.EmailKey}' after a failed role assignment");
         }
     }
 

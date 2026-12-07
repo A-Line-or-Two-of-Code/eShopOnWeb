@@ -83,7 +83,7 @@ builder.Services.AddAuthentication(config =>
         {
             var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
             if (context.Principal is not null
-                && await SampleAccountSessions.IsRefusedAsync(context.Principal, builder.Environment.EnvironmentName, userManager))
+                && await SampleAccountSessions.IsTokenRefusedAsync(context.Principal, builder.Environment.EnvironmentName, userManager))
             {
                 context.Fail("The token was issued to a sample account before its published password was removed.");
             }

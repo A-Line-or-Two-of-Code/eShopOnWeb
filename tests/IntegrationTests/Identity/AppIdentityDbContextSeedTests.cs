@@ -1,7 +1,10 @@
 using System;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.eShopWeb.ApplicationCore.Constants;
 using Microsoft.eShopWeb.Infrastructure.Identity;
@@ -211,6 +214,84 @@ public class AppIdentityDbContextSeedTests
         Assert.Null(await store.UserManager.FindByNameAsync(OperatorEmail));
     }
 
+    [Fact]
+    public async Task SeedSucceedsWhenTheOtherHostStoresTheAdministratorsRoleFirst()
+    {
+        var otherHostWinsTheInsert = new SeedTestFailingSaveInterceptor(
+            AddsAdministratorsRole, CreateAdministratorsRoleFromAnotherContextAsync);
+        await using (var store = OpenStore(Production, otherHostWinsTheInsert))
+        {
+            await store.SeedAsync(AdministratorProvisioning.Resolve(OperatorEmail, OperatorPassword));
+        }
+
+        await using var after = OpenStore(Production);
+        var user = await after.UserManager.FindByNameAsync(OperatorEmail);
+        Assert.True(await after.UserManager.IsInRoleAsync(user!, AdministratorsRole));
+    }
+
+    [Fact]
+    public async Task SeedThrowsWhenTheAdministratorsRoleInsertFailsAndNoOtherHostStoredIt()
+    {
+        await using var store = OpenStore(Production, new SeedTestFailingSaveInterceptor(AddsAdministratorsRole));
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => store.SeedAsync(administrator: null));
+    }
+
+    [Fact]
+    public async Task AFailedRevocationOfTheSampleAdministratorChangesNothingAndARestartCompletesIt()
+    {
+        await using (var development = OpenStore(Development))
+        {
+            await development.SeedAsync(administrator: null);
+            var admin = await development.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            Assert.True((await development.UserManager.ChangePasswordAsync(
+                admin!, AuthorizationConstants.DEFAULT_PASSWORD, OperatorPassword)).Succeeded);
+        }
+
+        string stampBefore;
+        await using (var failing = OpenStore(Production, new SeedTestFailingSaveInterceptor(ChangesASecurityStamp)))
+        {
+            var admin = await failing.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            stampBefore = await failing.UserManager.GetSecurityStampAsync(admin!);
+            await Assert.ThrowsAsync<DbUpdateException>(() => failing.SeedAsync(administrator: null));
+        }
+
+        await using (var afterFailure = OpenStore(Production))
+        {
+            var admin = await afterFailure.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            Assert.True(await afterFailure.UserManager.IsInRoleAsync(admin!, AdministratorsRole));
+            Assert.Equal(stampBefore, await afterFailure.UserManager.GetSecurityStampAsync(admin!));
+            await afterFailure.SeedAsync(administrator: null);
+        }
+
+        await using var afterRestart = OpenStore(Production);
+        var revoked = await afterRestart.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+        Assert.False(await afterRestart.UserManager.IsInRoleAsync(revoked!, AdministratorsRole));
+        Assert.NotEqual(stampBefore, await afterRestart.UserManager.GetSecurityStampAsync(revoked!));
+    }
+
+    [Fact]
+    public async Task AFailedRoleAssignmentLeavesNoAdministratorAndARestartProvisionsIt()
+    {
+        var administrator = AdministratorProvisioning.Resolve(OperatorEmail, OperatorPassword);
+        await using (var failing = OpenStore(Production, new SeedTestFailingSaveInterceptor(AddsARoleMembership)))
+        {
+            await Assert.ThrowsAsync<DbUpdateException>(() => failing.SeedAsync(administrator));
+        }
+
+        await using (var afterFailure = OpenStore(Production))
+        {
+            Assert.Null(await afterFailure.UserManager.FindByNameAsync(OperatorEmail));
+            await afterFailure.SeedAsync(administrator);
+        }
+
+        await using var afterRestart = OpenStore(Production);
+        var user = await afterRestart.UserManager.FindByNameAsync(OperatorEmail);
+        Assert.NotNull(user);
+        Assert.True(await afterRestart.UserManager.CheckPasswordAsync(user, OperatorPassword));
+        Assert.True(await afterRestart.UserManager.IsInRoleAsync(user, AdministratorsRole));
+    }
+
     private async Task<string[]> ReadSampleStampsAsync()
     {
         await using var store = OpenStore(Production);
@@ -225,8 +306,54 @@ public class AppIdentityDbContextSeedTests
 
     // Every store opened by one test shares the same in-memory database, so a test can seed under one environment
     // and check the result under another.
-    private SeedTestIdentityStore OpenStore(string environmentName) =>
-        new(environmentName, _databaseName, _databaseRoot);
+    private SeedTestIdentityStore OpenStore(string environmentName, IInterceptor? interceptor = null) =>
+        new(environmentName, _databaseName, _databaseRoot, interceptor);
+
+    // Stores a role row the way the other host would, through a context of its own on the same database.
+    private async Task CreateAdministratorsRoleFromAnotherContextAsync()
+    {
+        var options = new DbContextOptionsBuilder<AppIdentityDbContext>()
+            .UseInMemoryDatabase(_databaseName, _databaseRoot)
+            .Options;
+        await using var otherHost = new AppIdentityDbContext(options);
+        otherHost.Roles.Add(new IdentityRole(AdministratorsRole) { NormalizedName = AdministratorsRole.ToUpperInvariant() });
+        await otherHost.SaveChangesAsync();
+    }
+
+    private static bool AddsAdministratorsRole(DbContext context) =>
+        context.ChangeTracker.Entries<IdentityRole>().Any(entry => entry.State == EntityState.Added);
+
+    private static bool AddsARoleMembership(DbContext context) =>
+        context.ChangeTracker.Entries<IdentityUserRole<string>>().Any(entry => entry.State == EntityState.Added);
+
+    private static bool ChangesASecurityStamp(DbContext context) =>
+        context.ChangeTracker.Entries<ApplicationUser>().Any(entry =>
+            entry.State == EntityState.Modified
+            && entry.Property(user => user.SecurityStamp).OriginalValue != entry.Property(user => user.SecurityStamp).CurrentValue);
+
+    /// <summary>Makes a save fail the way a database refusal does, when the save matches a condition.</summary>
+    private sealed class SeedTestFailingSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly Func<DbContext, bool> _shouldFail;
+        private readonly Func<Task> _beforeFailing;
+
+        public SeedTestFailingSaveInterceptor(Func<DbContext, bool> shouldFail, Func<Task>? beforeFailing = null)
+        {
+            _shouldFail = shouldFail;
+            _beforeFailing = beforeFailing ?? (() => Task.CompletedTask);
+        }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is not null && _shouldFail(eventData.Context))
+            {
+                await _beforeFailing();
+                throw new DbUpdateException("The test refused this save.");
+            }
+            return result;
+        }
+    }
 
     private sealed class SeedTestIdentityStore : IAsyncDisposable
     {
@@ -234,13 +361,20 @@ public class AppIdentityDbContextSeedTests
         private readonly AsyncServiceScope _scope;
         private readonly string _environmentName;
 
-        public SeedTestIdentityStore(string environmentName, string databaseName, InMemoryDatabaseRoot databaseRoot)
+        public SeedTestIdentityStore(
+            string environmentName, string databaseName, InMemoryDatabaseRoot databaseRoot, IInterceptor? interceptor)
         {
             _environmentName = environmentName;
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddDbContext<AppIdentityDbContext>(options =>
-                options.UseInMemoryDatabase(databaseName, databaseRoot));
+            {
+                options.UseInMemoryDatabase(databaseName, databaseRoot);
+                if (interceptor is not null)
+                {
+                    options.AddInterceptors(interceptor);
+                }
+            });
             services.AddIdentityCore<ApplicationUser>()
                 .AddRoles<IdentityRole>()
                 .AddEntityFrameworkStores<AppIdentityDbContext>();
