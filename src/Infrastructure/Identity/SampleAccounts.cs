@@ -19,8 +19,13 @@ public static class SampleAccounts
     /// secrets. Identity normalizes user names, so the match ignores case.
     /// </summary>
     public static bool IsReservedIn(string? userName, string environmentName) =>
+        !SampleSecrets.AreAllowedIn(environmentName) && IsSampleUserName(userName);
+
+    /// <summary>
+    /// True when <paramref name="userName"/> is one of the published sample user names, ignoring case.
+    /// </summary>
+    public static bool IsSampleUserName(string? userName) =>
         userName is not null
-        && !SampleSecrets.AreAllowedIn(environmentName)
         && UserNames.Any(name => string.Equals(name, userName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
