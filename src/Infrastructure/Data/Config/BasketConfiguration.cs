@@ -14,5 +14,9 @@ public class BasketConfiguration : IEntityTypeConfiguration<Basket>
         builder.Property(b => b.BuyerId)
             .IsRequired()
             .HasMaxLength(256);
+
+        // One basket per buyer: two requests that both find no basket cannot both insert one.
+        builder.HasIndex(b => b.BuyerId)
+            .IsUnique();
     }
 }
