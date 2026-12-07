@@ -605,9 +605,9 @@ public class ManageController : Controller
             unformattedKey);
     }
 
-    // Returns false, with a model error and no key on the model, when a new key had to be created
-    // and could not be saved.
-    private async Task<bool> LoadSharedKeyAndQrCodeUriAsync(ApplicationUser user, EnableAuthenticatorViewModel model)
+    // When a new key has to be created and cannot be saved, this adds a model error and leaves the
+    // model without a key, so the returned page reports the failure.
+    private async Task LoadSharedKeyAndQrCodeUriAsync(ApplicationUser user, EnableAuthenticatorViewModel model)
     {
         var unformattedKey = await _userManager.GetAuthenticatorKeyAsync(user);
         if (string.IsNullOrEmpty(unformattedKey))
@@ -633,7 +633,7 @@ public class ManageController : Controller
                 // store would return the pending key, and the page would show a key that was never saved.
                 _logger.LogWarning("Saving a new authenticator key failed ({FailureKind}) for user with ID {UserId}.", failureKind, user.Id);
                 ModelState.AddModelError(string.Empty, "Your authenticator key could not be created. Please try again.");
-                return false;
+                return;
             }
 
             unformattedKey = await _userManager.GetAuthenticatorKeyAsync(user);
@@ -646,7 +646,6 @@ public class ManageController : Controller
 
         model.SharedKey = FormatKey(unformattedKey);
         model.AuthenticatorUri = GenerateQrCodeUri(user.Email ?? throw new ArgumentNullException(nameof(user.Email)), unformattedKey);
-        return true;
     }
 
 }
