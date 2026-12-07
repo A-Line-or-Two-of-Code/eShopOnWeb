@@ -25,6 +25,10 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
     private const int SecurityStampByteLength = 20;
     private const int RecoveryCodeCount = 10;
 
+    // The user store keeps the recovery codes in one user-token row under these names.
+    private const string RecoveryCodeLoginProvider = "[AspNetUserStore]";
+    private const string RecoveryCodeTokenName = "RecoveryCodes";
+
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly AppIdentityDbContext _context;
 
@@ -42,6 +46,7 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
         var previousSecurityStamp = user.SecurityStamp;
         // The user store replaces the concurrency stamp before it saves, so it is restored too.
         var previousConcurrencyStamp = user.ConcurrencyStamp;
+        var trackedBefore = EnrollmentEntries(user).Select(TrackedEntrySnapshot.Take).ToList();
         // The stamp is an opaque value that Identity only compares for equality.
         user.TwoFactorEnabled = true;
         user.SecurityStamp = Convert.ToHexString(RandomNumberGenerator.GetBytes(SecurityStampByteLength));
@@ -60,7 +65,7 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
                 user.TwoFactorEnabled = wasTwoFactorEnabled;
                 user.SecurityStamp = previousSecurityStamp;
                 user.ConcurrencyStamp = previousConcurrencyStamp;
-                DiscardPendingChanges(user);
+                RestoreTracking(user, trackedBefore);
             }
         }
 
@@ -69,27 +74,63 @@ public sealed class IdentityAuthenticatorEnrollment : IAuthenticatorEnrollment
             : new AuthenticatorEnrollmentResult.Enabled(recoveryCodes.ToArray());
     }
 
-    // A failed save leaves the account row and the staged recovery-code token tracked as changed, so
-    // the next save through the same context would write them. Put every pending change back.
-    private void DiscardPendingChanges(ApplicationUser user)
-    {
-        var pendingEntries = _context.ChangeTracker.Entries<IdentityUserToken<string>>()
-            .Where(entry => entry.Entity.UserId == user.Id)
+    // The entries enrollment can change: the account row and its recovery-code row. Other rows of the
+    // account, and edits the caller staged before enrollment, are left alone.
+    private IEnumerable<EntityEntry> EnrollmentEntries(ApplicationUser user) =>
+        _context.ChangeTracker.Entries<IdentityUserToken<string>>()
+            .Where(entry => entry.Entity.UserId == user.Id
+                && entry.Entity.LoginProvider == RecoveryCodeLoginProvider
+                && entry.Entity.Name == RecoveryCodeTokenName)
             .Cast<EntityEntry>()
             .Append(_context.Entry(user))
-            .Where(entry => entry.State is EntityState.Added or EntityState.Modified)
-            .ToList();
+            .Where(entry => entry.State != EntityState.Detached);
 
-        foreach (var entry in pendingEntries)
+    // A failed save leaves the account row and the staged recovery-code row tracked as changed, so the
+    // next save through the same context would write them. Put each back as it was before enrollment;
+    // a row enrollment began tracking stops being tracked.
+    private void RestoreTracking(ApplicationUser user, IReadOnlyList<TrackedEntrySnapshot> trackedBefore)
+    {
+        foreach (var entry in EnrollmentEntries(user).ToList())
         {
-            if (entry.State == EntityState.Added)
+            var snapshot = trackedBefore.FirstOrDefault(candidate => candidate.Entry.Entity == entry.Entity);
+            if (snapshot is null)
             {
                 entry.State = EntityState.Detached;
             }
             else
             {
-                entry.CurrentValues.SetValues(entry.OriginalValues);
-                entry.State = EntityState.Unchanged;
+                snapshot.Restore();
+            }
+        }
+    }
+
+    // The user store's save rewrites an entry's original values too, so both sets are kept. Clearing a
+    // property's modified flag resets it to its original value, which is why the originals go back first.
+    private sealed record TrackedEntrySnapshot(
+        EntityEntry Entry,
+        EntityState State,
+        PropertyValues OriginalValues,
+        PropertyValues CurrentValues,
+        IReadOnlySet<string> ModifiedProperties)
+    {
+        public static TrackedEntrySnapshot Take(EntityEntry entry) => new(
+            entry,
+            entry.State,
+            entry.OriginalValues.Clone(),
+            entry.CurrentValues.Clone(),
+            entry.Properties.Where(property => property.IsModified).Select(property => property.Metadata.Name).ToHashSet());
+
+        public void Restore()
+        {
+            Entry.State = State;
+            Entry.OriginalValues.SetValues(OriginalValues);
+            Entry.CurrentValues.SetValues(CurrentValues);
+            if (State == EntityState.Modified)
+            {
+                foreach (var property in Entry.Properties)
+                {
+                    property.IsModified = ModifiedProperties.Contains(property.Metadata.Name);
+                }
             }
         }
     }

@@ -89,11 +89,13 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     [Fact]
     public async Task EnrollmentSuccessSavesFlagNewStampAndReturnedCodes()
     {
-        await SeedUserAsync();
+        var oldCodes = await SeedUserAsync(withRecoveryCodes: true);
         var stampBefore = await ReadSecurityStampAsync();
+        var saveCounter = new EnrollmentSaveCountingInterceptor();
 
-        var result = await EnableThroughEnrollmentAsync();
+        var result = await EnableThroughEnrollmentAsync(saveCounter);
 
+        Assert.Equal(1, saveCounter.SaveCount);
         var enabled = Assert.IsType<AuthenticatorEnrollmentResult.Enabled>(result);
         Assert.Equal(10, enabled.RecoveryCodes.Count);
         using var readContext = CreateContext();
@@ -103,7 +105,11 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.NotEqual(stampBefore, saved.SecurityStamp);
         Assert.Matches("^[0-9A-F]{40}$", saved.SecurityStamp);
         Assert.Equal(10, await readManager.CountRecoveryCodesAsync(saved));
-        Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, enabled.RecoveryCodes[0])).Succeeded);
+        foreach (var oldCode in oldCodes)
+        {
+            Assert.False((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, oldCode)).Succeeded);
+        }
+        await AssertEveryCodeRedeemsAsync(readManager, saved, enabled.RecoveryCodes);
     }
 
     [Fact]
@@ -166,8 +172,42 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await FindSeededUserAsync(readManager);
         Assert.True(saved.TwoFactorEnabled);
-        Assert.Equal(existingCodes.Count, await readManager.CountRecoveryCodesAsync(saved));
-        Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, existingCodes[0])).Succeeded);
+        await AssertEveryCodeRedeemsAsync(readManager, saved, existingCodes);
+    }
+
+    [Fact]
+    public async Task EnrollmentErrorKeepsEditsStagedBeforeEnrollment()
+    {
+        await SeedUserAsync();
+        var stampBefore = await ReadSecurityStampAsync();
+
+        using var context = CreateContext(new ThrowOnceOnRecoveryCodeSaveInterceptor());
+        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
+        var user = await FindSeededUserAsync(userManager);
+        user.PhoneNumber = "+12025550123";
+        var otherToken = new IdentityUserToken<string> { UserId = UserId, LoginProvider = "Test", Name = "PendingTestToken", Value = "pending" };
+        context.Add(otherToken);
+        var enrollment = new IdentityAuthenticatorEnrollment(userManager, context);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => enrollment.EnableAsync(user));
+
+        Assert.Equal("+12025550123", user.PhoneNumber);
+        Assert.False(user.TwoFactorEnabled);
+        Assert.Equal(stampBefore, user.SecurityStamp);
+        Assert.Equal(EntityState.Added, context.Entry(otherToken).State);
+        Assert.DoesNotContain(
+            context.ChangeTracker.Entries<IdentityUserToken<string>>(),
+            entry => entry.Entity.Name == "RecoveryCodes" && entry.State is EntityState.Added or EntityState.Modified);
+        Assert.Equal(2, await context.SaveChangesAsync());
+
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        var saved = await FindSeededUserAsync(readManager);
+        Assert.Equal("+12025550123", saved.PhoneNumber);
+        Assert.Equal("pending", await readManager.GetAuthenticationTokenAsync(saved, "Test", "PendingTestToken"));
+        Assert.False(saved.TwoFactorEnabled);
+        Assert.Equal(stampBefore, saved.SecurityStamp);
+        Assert.Equal(0, await readManager.CountRecoveryCodesAsync(saved));
     }
 
     [Fact]
@@ -219,9 +259,8 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await FindSeededUserAsync(readManager);
         Assert.False(saved.TwoFactorEnabled);
-        Assert.Equal(existingCodes.Count, await readManager.CountRecoveryCodesAsync(saved));
-        Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, existingCodes[0])).Succeeded);
         Assert.Equal(keyBefore, await ReadAuthenticatorKeyAsync());
+        await AssertEveryCodeRedeemsAsync(readManager, saved, existingCodes);
     }
 
     [Fact]
@@ -236,14 +275,13 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await FindSeededUserAsync(readManager);
         Assert.True(saved.TwoFactorEnabled);
-        Assert.Equal(existingCodes.Count, await readManager.CountRecoveryCodesAsync(saved));
-        Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, existingCodes[0])).Succeeded);
+        await AssertEveryCodeRedeemsAsync(readManager, saved, existingCodes);
     }
 
     [Fact]
     public async Task EnrollmentRetryAfterConflictSavesTheCodesItReturns()
     {
-        await SeedUserAsync();
+        var oldCodes = await SeedUserAsync(withRecoveryCodes: true);
         var keyBefore = await ReadAuthenticatorKeyAsync();
         Assert.IsType<AuthenticatorEnrollmentResult.SaveFailed>(
             await EnableThroughEnrollmentAsync(new ConcurrentAccountEditInterceptor(UserId)));
@@ -251,16 +289,17 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var result = await EnableThroughEnrollmentAsync();
 
         var enabled = Assert.IsType<AuthenticatorEnrollmentResult.Enabled>(result);
+        Assert.Equal(10, enabled.RecoveryCodes.Count);
         using var readContext = CreateContext();
         using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
         var saved = await FindSeededUserAsync(readManager);
         Assert.True(saved.TwoFactorEnabled);
-        Assert.Equal(10, await readManager.CountRecoveryCodesAsync(saved));
-        foreach (var code in enabled.RecoveryCodes)
-        {
-            Assert.True((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, code)).Succeeded);
-        }
         Assert.Equal(keyBefore, await ReadAuthenticatorKeyAsync());
+        foreach (var oldCode in oldCodes)
+        {
+            Assert.False((await readManager.RedeemTwoFactorRecoveryCodeAsync(saved, oldCode)).Succeeded);
+        }
+        await AssertEveryCodeRedeemsAsync(readManager, saved, enabled.RecoveryCodes);
     }
 
     private AppIdentityDbContext CreateContext(params IInterceptor[] interceptors) =>
@@ -306,6 +345,17 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var user = await userManager.FindByIdAsync(UserId);
         Assert.NotNull(user);
         return user;
+    }
+
+    // The account holds exactly these codes: the count matches and each one redeems once.
+    private static async Task AssertEveryCodeRedeemsAsync(
+        UserManager<ApplicationUser> userManager, ApplicationUser user, IReadOnlyList<string> expectedCodes)
+    {
+        Assert.Equal(expectedCodes.Count, await userManager.CountRecoveryCodesAsync(user));
+        foreach (var code in expectedCodes)
+        {
+            Assert.True((await userManager.RedeemTwoFactorRecoveryCodeAsync(user, code)).Succeeded);
+        }
     }
 
     private async Task<string?> ReadAuthenticatorKeyAsync()
@@ -360,6 +410,21 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
             parameter.ParameterName = name;
             parameter.Value = value;
             command.Parameters.Add(parameter);
+        }
+    }
+
+    // Counts the saves a context makes, so a test can show enrollment saves exactly once.
+    private sealed class EnrollmentSaveCountingInterceptor : SaveChangesInterceptor
+    {
+        public int SaveCount { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            SaveCount++;
+            return ValueTask.FromResult(result);
         }
     }
 
