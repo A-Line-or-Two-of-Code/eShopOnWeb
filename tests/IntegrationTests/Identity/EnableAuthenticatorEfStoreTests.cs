@@ -89,22 +89,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         await SeedUserWithoutKeyAsync();
         await RejectNewKeyWritesInDatabaseAsync();
 
-        using var context = CreateContext();
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
-        var result = await controller.EnableAuthenticator();
-
-        var view = Assert.IsType<ViewResult>(result);
-        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
-        Assert.True(string.IsNullOrEmpty(model.SharedKey));
-        Assert.True(string.IsNullOrEmpty(model.AuthenticatorUri));
-        Assert.False(controller.ModelState.IsValid);
-        Assert.True(controller.ModelState.ContainsKey(string.Empty));
-
-        using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
-        var saved = await readManager.FindByIdAsync(UserId);
-        Assert.NotNull(saved);
-        Assert.True(string.IsNullOrEmpty(await readManager.GetAuthenticatorKeyAsync(saved)));
+        await AssertNewKeySaveFailureShowsErrorAndNoKeyAsync();
     }
 
     [Fact]
@@ -112,7 +97,14 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     {
         await SeedUserWithoutKeyAsync();
 
-        using var context = CreateContext(new ConcurrentAccountEditInterceptor(UserId));
+        await AssertNewKeySaveFailureShowsErrorAndNoKeyAsync(new ConcurrentAccountEditInterceptor(UserId));
+    }
+
+    // One page request over a context with the given interceptors, whose new-key save fails: the page
+    // shows an error and no key, and a fresh context reads no stored key.
+    private async Task AssertNewKeySaveFailureShowsErrorAndNoKeyAsync(params IInterceptor[] interceptors)
+    {
+        using var context = CreateContext(interceptors);
         var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
         var result = await controller.EnableAuthenticator();
 
