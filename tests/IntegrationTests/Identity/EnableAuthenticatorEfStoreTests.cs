@@ -83,6 +83,72 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.Equal(0, await readManager.CountRecoveryCodesAsync(saved));
     }
 
+    [Fact]
+    public async Task RejectedNewKeyWriteShowsErrorAndNoUnsavedKey()
+    {
+        await SeedUserWithoutKeyAsync();
+        await RejectNewKeyWritesInDatabaseAsync();
+
+        using var context = CreateContext();
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var result = await controller.EnableAuthenticator();
+
+        var view = Assert.IsType<ViewResult>(result);
+        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
+        Assert.True(string.IsNullOrEmpty(model.SharedKey));
+        Assert.True(string.IsNullOrEmpty(model.AuthenticatorUri));
+        Assert.False(controller.ModelState.IsValid);
+        Assert.True(controller.ModelState.ContainsKey(string.Empty));
+
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        var saved = await readManager.FindByIdAsync(UserId);
+        Assert.NotNull(saved);
+        Assert.True(string.IsNullOrEmpty(await readManager.GetAuthenticatorKeyAsync(saved)));
+    }
+
+    [Fact]
+    public async Task ConflictingNewKeySaveShowsErrorAndNoUnsavedKey()
+    {
+        await SeedUserWithoutKeyAsync();
+
+        using var context = CreateContext(new ConcurrentAccountEditInterceptor(UserId));
+        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var result = await controller.EnableAuthenticator();
+
+        var view = Assert.IsType<ViewResult>(result);
+        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
+        Assert.True(string.IsNullOrEmpty(model.SharedKey));
+        Assert.True(string.IsNullOrEmpty(model.AuthenticatorUri));
+        Assert.False(controller.ModelState.IsValid);
+        Assert.True(controller.ModelState.ContainsKey(string.Empty));
+
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        var saved = await readManager.FindByIdAsync(UserId);
+        Assert.NotNull(saved);
+        Assert.True(string.IsNullOrEmpty(await readManager.GetAuthenticatorKeyAsync(saved)));
+    }
+
+    private async Task SeedUserWithoutKeyAsync()
+    {
+        using var context = CreateContext();
+        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
+        var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
+        Assert.True((await userManager.CreateAsync(user)).Succeeded);
+    }
+
+    // Makes SQLite itself abort any write to a user token, a non-concurrency error that the Identity
+    // store throws as DbUpdateException rather than returning a failed result.
+    private async Task RejectNewKeyWritesInDatabaseAsync()
+    {
+        using var context = CreateContext();
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectNewKeyTokenInsert BEFORE INSERT ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectNewKeyTokenUpdate BEFORE UPDATE ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
+    }
+
     private AppIdentityDbContext CreateContext(params IInterceptor[] interceptors) =>
         new(new DbContextOptionsBuilder<AppIdentityDbContext>()
             .UseSqlite(_connection)

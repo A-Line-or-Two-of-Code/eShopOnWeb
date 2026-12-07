@@ -96,6 +96,48 @@ public class EnableAuthenticator
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesKey));
     }
 
+    [Fact]
+    public async Task FailedNewKeySaveShowsErrorAndNoKey()
+    {
+        var store = new RecordingUserStore(UserId, Email, authenticatorKey: "", twoFactorEnabled: false, OldRecoveryCodes) { FailAuthenticatorKeySave = true };
+        var stampBefore = store.PersistedSecurityStamp;
+        var controller = CreateController(store, tokenIsValid: true);
+
+        var result = await controller.EnableAuthenticator();
+
+        var view = Assert.IsType<ViewResult>(result);
+        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
+        Assert.True(string.IsNullOrEmpty(model.SharedKey));
+        Assert.True(string.IsNullOrEmpty(model.AuthenticatorUri));
+        Assert.False(controller.ModelState.IsValid);
+        var entry = controller.ModelState[string.Empty];
+        Assert.NotNull(entry);
+        var message = Assert.Single(entry.Errors).ErrorMessage;
+        Assert.Contains("try again", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("save failed", message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(stampBefore);
+        Assert.DoesNotContain(stampBefore, message);
+        Assert.Equal("", store.PersistedAuthenticatorKey);
+        Assert.Equal(stampBefore, store.PersistedSecurityStamp);
+        Assert.Equal(1, store.UpdateCallCount);
+    }
+
+    [Fact]
+    public async Task EmptyKeyIsCreatedAndShownWhenTheSaveSucceeds()
+    {
+        var store = new RecordingUserStore(UserId, Email, authenticatorKey: "", twoFactorEnabled: false, OldRecoveryCodes);
+        var controller = CreateController(store, tokenIsValid: true);
+
+        var result = await controller.EnableAuthenticator();
+
+        var view = Assert.IsType<ViewResult>(result);
+        var model = Assert.IsType<EnableAuthenticatorViewModel>(view.Model);
+        Assert.True(controller.ModelState.IsValid);
+        Assert.False(string.IsNullOrEmpty(model.SharedKey));
+        Assert.False(string.IsNullOrEmpty(store.PersistedAuthenticatorKey));
+        Assert.False(string.IsNullOrEmpty(model.AuthenticatorUri));
+    }
+
     private static ManageController CreateController(RecordingUserStore store, bool tokenIsValid)
         => ManageControllerTestFactory.CreateController(store, UserId, tokenIsValid);
 }
