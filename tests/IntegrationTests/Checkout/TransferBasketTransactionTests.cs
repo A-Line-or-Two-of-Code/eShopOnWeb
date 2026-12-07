@@ -4,8 +4,10 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.ApplicationCore.Services;
@@ -121,6 +123,33 @@ public class TransferBasketTransactionTests
     }
 
     [Fact]
+    public async Task QuantityCommittedBeforeTheLockWriteIsTheQuantityMoved()
+    {
+        using var database = new SqliteCheckoutDatabase();
+        var mugId = database.SeedCatalogItem("Mug", 8.50m);
+        await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 2));
+
+        // Changes the anonymous line to 5 just before the transfer's lock write is saved, as an
+        // edit committed after the transfer found the basket would. A lock write that saved
+        // lines loaded earlier would put the quantity back to 2.
+        await using (var context = database.CreateContext(new SetAnonymousLineQuantityBeforeFirstSaveInterceptor(5)))
+        {
+            await CreateTransferBasketService(context).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
+        }
+
+        await using var verifyContext = database.CreateContext();
+        var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
+        var userLine = Assert.Single(userBasket.Items);
+        Assert.Equal(mugId, userLine.CatalogItemId);
+        Assert.Equal(5, userLine.Quantity);
+    }
+
+    /// <summary>
+    /// SQLite takes one write lock for the whole database when the transaction begins, so this
+    /// test passes whatever row the transfer writes first. It checks the outcome only; the
+    /// row-lock order is checked in the TransferBasket unit tests.
+    /// </summary>
+    [Fact]
     public async Task ItemAddedWhileTransferIsHeldIsMovedKeptOrRejected()
     {
         using var database = new SqliteCheckoutDatabase();
@@ -170,6 +199,40 @@ public class TransferBasketTransactionTests
         catch (Exception exception)
         {
             return exception;
+        }
+    }
+
+    /// <summary>
+    /// Before the first save, sets the quantity of every anonymous basket line through the
+    /// save's own transaction, so the change is in place before that save writes.
+    /// </summary>
+    private sealed class SetAnonymousLineQuantityBeforeFirstSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly int _quantity;
+        private bool _done;
+
+        public SetAnonymousLineQuantityBeforeFirstSaveInterceptor(int quantity)
+        {
+            _quantity = quantity;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_done)
+            {
+                _done = true;
+                var transaction = (SqliteTransaction)eventData.Context!.Database.CurrentTransaction!.GetDbTransaction();
+                await using var command = transaction.Connection!.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "UPDATE BasketItems SET Quantity = $quantity " +
+                    "WHERE BasketId IN (SELECT Id FROM Baskets WHERE BuyerId = $buyerId);";
+                command.Parameters.AddWithValue("$quantity", _quantity);
+                command.Parameters.AddWithValue("$buyerId", AnonymousBuyerId);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+            return result;
         }
     }
 

@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading;
+using Ardalis.Specification;
 using System.Threading.Tasks;
 using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
@@ -33,12 +35,44 @@ public class TransferBasket
     {
         var anonymousBasket = null as Basket;
         var userBasket = new Basket(_existentUserBasketBuyerId);
-        _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
+        _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<ISpecification<Basket>>(), default))
             .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
         var basketService = CreateBasketService();
         await basketService.TransferBasketAsync(_nonexistentAnonymousBasketBuyerId, _existentUserBasketBuyerId);
-        _mockBasketRepo.Verify(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default), Times.Once);
+        _mockBasketRepo.Verify(x => x.FirstOrDefaultAsync(It.IsAny<ISpecification<Basket>>(), default), Times.Once);
+    }
+
+    [Fact]
+    public async Task TransferLocksAnonymousBasketRowBeforeReadingAndMovesTheLinesReadAfterTheLock()
+    {
+        var calls = new List<string>();
+        var anonymousBasketRow = new Basket(_existentAnonymousBasketBuyerId);
+        // The lines as committed when the transfer reads them after its lock, including one
+        // another request added after the row lookup.
+        var anonymousBasketAfterLock = new Basket(_existentAnonymousBasketBuyerId);
+        anonymousBasketAfterLock.AddItem(1, 10, 2);
+        anonymousBasketAfterLock.AddItem(4, 20, 1);
+        var userBasket = new Basket(_existentUserBasketBuyerId);
+        _mockBasketRepo.Setup(x => x.FirstOrDefaultAsync(It.IsAny<BasketByBuyerIdSpecification>(), default))
+            .Callback(() => calls.Add("find anonymous row"))
+            .ReturnsAsync(anonymousBasketRow);
+        var basketsWithLines = new Queue<Basket>(new[] { anonymousBasketAfterLock, userBasket });
+        _mockBasketRepo.Setup(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
+            .ReturnsAsync(() =>
+            {
+                calls.Add("read with lines");
+                return basketsWithLines.Dequeue();
+            });
+        _mockBasketRepo.Setup(x => x.UpdateAsync(anonymousBasketRow, default))
+            .Callback(() => calls.Add("lock anonymous row"));
+
+        await CreateBasketService().TransferBasketAsync(_existentAnonymousBasketBuyerId, _existentUserBasketBuyerId);
+
+        Assert.Equal(new[] { "find anonymous row", "lock anonymous row", "read with lines", "read with lines" }, calls);
+        Assert.Contains(userBasket.Items, x => x.CatalogItemId == 1 && x.Quantity == 2);
+        Assert.Contains(userBasket.Items, x => x.CatalogItemId == 4 && x.Quantity == 1);
+        _mockBasketRepo.Verify(x => x.DeleteAsync(anonymousBasketAfterLock, default), Times.Once);
     }
 
     [Fact]
@@ -87,12 +121,15 @@ public class TransferBasket
         new(_mockBasketRepo.Object, _mockLogger.Object, _mockUnitOfWork.Object);
 
     /// <summary>
-    /// The transfer reads the anonymous basket twice, before and after it locks the basket row,
-    /// and then reads the user basket.
+    /// The transfer finds the anonymous basket row to lock it, then reads the anonymous basket
+    /// with its lines, then the user basket.
     /// </summary>
-    private void SetupAnonymousThenUserBasket(Basket anonymousBasket, Basket? userBasket) =>
+    private void SetupAnonymousThenUserBasket(Basket anonymousBasket, Basket? userBasket)
+    {
+        _mockBasketRepo.Setup(x => x.FirstOrDefaultAsync(It.IsAny<BasketByBuyerIdSpecification>(), default))
+            .ReturnsAsync(anonymousBasket);
         _mockBasketRepo.SetupSequence(x => x.FirstOrDefaultAsync(It.IsAny<BasketWithItemsSpecification>(), default))
             .ReturnsAsync(anonymousBasket)
-            .ReturnsAsync(anonymousBasket)
             .ReturnsAsync(userBasket);
+    }
 }

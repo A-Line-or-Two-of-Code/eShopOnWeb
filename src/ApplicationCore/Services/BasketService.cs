@@ -82,21 +82,22 @@ public class BasketService : IBasketService
     }
 
     /// <summary>
-    /// The anonymous basket row is written before its lines are read. That write locks the row
-    /// until commit, and every basket edit also writes that row, so a line added by another
-    /// request is either read here and moved, or its save waits and then fails on the deleted
-    /// basket, instead of being deleted with the basket without being moved.
+    /// The anonymous basket row is written before its lines are read, as checkout does. That
+    /// write locks the row until commit, and every basket edit also writes that row, so a line
+    /// another request adds or changes is either read here and moved as committed, or its save
+    /// waits and then fails on the deleted basket. The row is loaded without its lines for the
+    /// lock, because writing loaded lines would save their values from before the lock.
     /// </summary>
     /// <returns>Whether an anonymous basket was found and moved.</returns>
     private async Task<bool> MoveAnonymousBasketLinesAsync(string anonymousId, string userName,
         CancellationToken cancellationToken)
     {
-        var anonymousBasketSpec = new BasketWithItemsSpecification(anonymousId);
-        var anonymousBasket = await _basketRepository.FirstOrDefaultAsync(anonymousBasketSpec, cancellationToken);
-        if (anonymousBasket == null) return false;
-        await _basketRepository.UpdateAsync(anonymousBasket, cancellationToken);
-        // Read again under the lock, so the lines moved include any committed since the first read.
-        anonymousBasket = await _basketRepository.FirstOrDefaultAsync(anonymousBasketSpec, cancellationToken);
+        var anonymousBasketRow = await _basketRepository.FirstOrDefaultAsync(
+            new BasketByBuyerIdSpecification(anonymousId), cancellationToken);
+        if (anonymousBasketRow == null) return false;
+        await _basketRepository.UpdateAsync(anonymousBasketRow, cancellationToken);
+        var anonymousBasket = await _basketRepository.FirstOrDefaultAsync(
+            new BasketWithItemsSpecification(anonymousId), cancellationToken);
         if (anonymousBasket == null) return false;
 
         var userBasketSpec = new BasketWithItemsSpecification(userName);
