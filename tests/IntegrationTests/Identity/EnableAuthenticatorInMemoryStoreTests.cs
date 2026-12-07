@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.Infrastructure;
@@ -45,7 +44,7 @@ public sealed class EnableAuthenticatorInMemoryStoreTests : IDisposable
         var controller = await RunSetupWithConcurrentAccountEditAsync();
 
         await using var scope = _services.CreateAsyncScope();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(ResolveContext(scope)));
+        using var readManager = CreateUserManager(new ApplicationUserStore(ResolveContext(scope)));
         var saved = await readManager.FindByIdAsync(_userId);
         Assert.NotNull(saved);
         Assert.False(saved.TwoFactorEnabled);
@@ -61,7 +60,7 @@ public sealed class EnableAuthenticatorInMemoryStoreTests : IDisposable
         var controller = await RunSetupWithConcurrentAccountEditAsync();
 
         await using var scope = _services.CreateAsyncScope();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(ResolveContext(scope)));
+        using var readManager = CreateUserManager(new ApplicationUserStore(ResolveContext(scope)));
         var saved = await readManager.FindByIdAsync(_userId);
         Assert.NotNull(saved);
         Assert.True(saved.TwoFactorEnabled);
@@ -87,7 +86,7 @@ public sealed class EnableAuthenticatorInMemoryStoreTests : IDisposable
     private async Task<IReadOnlyList<string>> SeedUserAsync(bool twoFactorEnabled)
     {
         await using var scope = _services.CreateAsyncScope();
-        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(ResolveContext(scope)));
+        using var userManager = CreateUserManager(new ApplicationUserStore(ResolveContext(scope)));
         var email = $"{_userId}@example.com";
         var user = new ApplicationUser { Id = _userId, UserName = email, Email = email };
         Assert.True((await userManager.CreateAsync(user)).Succeeded);

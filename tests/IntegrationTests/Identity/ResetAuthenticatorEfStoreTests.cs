@@ -3,7 +3,6 @@
 using System;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -72,7 +71,7 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
         Assert.Equal(nameof(ManageController.EnableAuthenticator), redirect.ActionName);
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.False(saved.TwoFactorEnabled);
@@ -86,7 +85,7 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
     private async Task<(ManageController Controller, IActionResult Action)> ResetWithInterceptorAsync(params IInterceptor[] interceptors)
     {
         using var context = CreateContext(interceptors);
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new ApplicationUserStore(context)), UserId);
         var action = await controller.ResetAuthenticator();
         return (controller, action);
     }
@@ -94,7 +93,7 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
     private async Task AssertSavedAccountAsync(bool twoFactorEnabled, string? key, string? stamp)
     {
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.Equal(twoFactorEnabled, saved.TwoFactorEnabled);
@@ -112,7 +111,7 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
     private async Task<(string? Key, string? Stamp)> SeedTwoFactorUserAsync()
     {
         using (var context = CreateContext())
-        using (var userManager = CreateUserManager(new UserStore<ApplicationUser>(context)))
+        using (var userManager = CreateUserManager(new ApplicationUserStore(context)))
         {
             var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
             Assert.True((await userManager.CreateAsync(user)).Succeeded);
@@ -121,15 +120,15 @@ public sealed class ResetAuthenticatorEfStoreTests : IDisposable
         }
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         return (await readManager.GetAuthenticatorKeyAsync(saved), saved.SecurityStamp);
     }
 
-    // Makes SQLite itself abort any write to a user token, a non-concurrency error that the Identity
-    // store does not turn into a failed result, as a read-only database would. The account row is
-    // written in the same save, so this shows the database rolls the whole save back.
+    // Makes SQLite itself abort any write to a user token, a non-concurrency error, as a read-only
+    // database would. ApplicationUserStore turns that rejection into a failed result. The account row
+    // is written in the same save, so this shows the database rolls the whole save back.
     private async Task RejectUserTokenWritesInDatabaseAsync()
     {
         using var context = CreateContext();

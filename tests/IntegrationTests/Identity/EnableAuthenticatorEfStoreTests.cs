@@ -4,7 +4,6 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -42,7 +41,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext();
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new ApplicationUserStore(context)), UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         var redirect = Assert.IsType<RedirectToActionResult>(result);
@@ -51,7 +50,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.Equal(10, shownCodes.Length);
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.True(saved.TwoFactorEnabled);
@@ -67,7 +66,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var stampBefore = await ReadSecurityStampAsync();
 
         using var context = CreateContext(new ConcurrentAccountEditInterceptor(UserId));
-        var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(context)), UserId);
+        var controller = CreateController(CreateUserManager(new ApplicationUserStore(context)), UserId);
         var result = await controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" });
 
         Assert.IsType<ViewResult>(result);
@@ -75,7 +74,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.False(controller.TempData.ContainsKey(RecoveryCodesTempDataKey));
 
         using var readContext = CreateContext();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(readContext));
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
         var saved = await readManager.FindByIdAsync(UserId);
         Assert.NotNull(saved);
         Assert.False(saved.TwoFactorEnabled);
@@ -92,7 +91,7 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
     private async Task SeedUserAsync()
     {
         using var context = CreateContext();
-        using var userManager = CreateUserManager(new UserStore<ApplicationUser>(context));
+        using var userManager = CreateUserManager(new ApplicationUserStore(context));
         var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
         Assert.True((await userManager.CreateAsync(user)).Succeeded);
         Assert.True((await userManager.ResetAuthenticatorKeyAsync(user)).Succeeded);

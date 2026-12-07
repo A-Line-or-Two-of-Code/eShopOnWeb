@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.EntityFrameworkCore;
@@ -108,7 +107,7 @@ internal static class AuthenticatorSetupTestHarness
 
     // Just before a save runs with a user token staged, another request changes the account's
     // concurrency stamp through its own context, so the save works on a stale account.
-    public sealed class ConcurrentAccountEditUserStore : UserStore<ApplicationUser>
+    public sealed class ConcurrentAccountEditUserStore : ApplicationUserStore
     {
         private readonly Func<AsyncServiceScope> _createOtherRequestScope;
 

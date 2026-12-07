@@ -35,4 +35,4 @@ A test can report the right error and read unchanged data simply because it stop
 ## Evidence
 
 - PR #20 adds `RejectedResetWriteLeavesFlagKeyAndStampUnchanged` in `tests/IntegrationTests/Identity/ResetAuthenticatorEfStoreTests.cs`. It seeds the account before installing the triggers, checks that the action returns the reset view with invalid `ModelState`, and uses a fresh context to compare the stored flag, key, and stamp.
-- PR #20 adds a `DbUpdateException` catch around `ResetAuthenticatorKeyAsync` in `src/Web/Controllers/ManageController.cs`. The catch and the unsuccessful result both lead to the reset error instead of the setup redirect.
+- `ApplicationUserStore` in `src/Infrastructure/Identity/ApplicationUserStore.cs` turns a rejected account update that is not a concurrency conflict into a failed result with the code `WriteRejected`. In `src/Web/Controllers/ManageController.cs`, that failed result leads to the reset error instead of the setup redirect. The reset tests build this store, so the triggers exercise that path.

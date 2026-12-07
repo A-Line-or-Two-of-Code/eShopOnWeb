@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.eShopWeb.Infrastructure;
 using Microsoft.eShopWeb.Infrastructure.Identity;
@@ -65,7 +64,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
     {
         await using (var seedScope = _services.CreateAsyncScope())
         {
-            using var userManager = CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(seedScope)));
+            using var userManager = CreateUserManager(new ApplicationUserStore(GetIdentityContext(seedScope)));
             var email = $"{_userId}@example.com";
             var user = new ApplicationUser { Id = _userId, UserName = email, Email = email };
             Assert.True((await userManager.CreateAsync(user)).Succeeded);
@@ -99,7 +98,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
         IActionResult result;
         await using (var scope = _services.CreateAsyncScope())
         {
-            var controller = CreateController(CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(scope))), _userId);
+            var controller = CreateController(CreateUserManager(new ApplicationUserStore(GetIdentityContext(scope))), _userId);
             result = await controller.ResetAuthenticator();
         }
 
@@ -118,7 +117,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
     {
         await using (var scope = _services.CreateAsyncScope())
         {
-            using var userManager = CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(scope)));
+            using var userManager = CreateUserManager(new ApplicationUserStore(GetIdentityContext(scope)));
             var email = $"{_userId}@example.com";
             var user = new ApplicationUser { Id = _userId, UserName = email, Email = email };
             Assert.True((await userManager.CreateAsync(user)).Succeeded);
@@ -134,7 +133,7 @@ public sealed class ResetAuthenticatorInMemoryStoreTests : IDisposable
     private async Task<(bool TwoFactorEnabled, string? Key, string? Stamp)> ReadSavedAccountAsync()
     {
         await using var scope = _services.CreateAsyncScope();
-        using var readManager = CreateUserManager(new UserStore<ApplicationUser>(GetIdentityContext(scope)));
+        using var readManager = CreateUserManager(new ApplicationUserStore(GetIdentityContext(scope)));
         var saved = await readManager.FindByIdAsync(_userId);
         Assert.NotNull(saved);
         return (saved.TwoFactorEnabled, await readManager.GetAuthenticatorKeyAsync(saved), saved.SecurityStamp);
