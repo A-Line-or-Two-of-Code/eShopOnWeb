@@ -124,7 +124,7 @@ public class DatabaseStartupTests
         {
             await databases.AddCatalogRowAsync();
         }
-        await databases.AddSampleAccountsAsync();
+        await databases.AddSeedCompletedMarkerAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
@@ -139,7 +139,7 @@ public class DatabaseStartupTests
         await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
         await databases.MarkAllMigrationsAppliedAsync<AppIdentityDbContext>();
         await databases.AddCatalogRowAsync();
-        await databases.AddSampleAccountsAsync();
+        await databases.AddSeedCompletedMarkerAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
@@ -147,10 +147,10 @@ public class DatabaseStartupTests
         Assert.True(shouldServe);
     }
 
-    // An operator may remove the demo user from an initialized database; restarting
-    // only the waiting host must still serve.
+    // A database restored from an older version can hold the administrator in its role
+    // with no demo user and no record that a checked seed ever ran.
     [Fact]
-    public async Task WaitModeOnAnInitializedDatabaseServesAfterTheDemoUserWasRemoved()
+    public async Task WaitModeOnARestoredDatabaseWithOnlyAnInheritedAdministratorRoleWaits()
     {
         await using var databases = await DatabaseStartupSqliteDatabases.CreateAsync();
         await databases.MarkAllMigrationsAppliedAsync<CatalogContext>();
@@ -159,9 +159,48 @@ public class DatabaseStartupTests
         await databases.AddAdminInAdministratorsRoleAsync();
 
         var shouldServe = await DatabaseStartup.RunAsync(databases.Services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.False(shouldServe);
+    }
+
+    // An operator may remove the demo user after a successful seed; restarting
+    // only the waiting host must still serve.
+    [Fact]
+    public async Task WaitModeAfterACheckedSeedServesWhenTheDemoUserWasRemoved()
+    {
+        await using var services = NewDatabaseStartupServices();
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe,
+            new DatabaseStartupRecordingLogger(), CancellationToken.None);
+        using (var scope = services.CreateScope())
+        {
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var demoUser = await userManager.FindByNameAsync(AppIdentityDbContextSeed.DemoUserName);
+            Assert.NotNull(demoUser);
+            Assert.True((await userManager.DeleteAsync(demoUser)).Succeeded);
+        }
+
+        var shouldServe = await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.WaitForSeedThenServe,
             new DatabaseStartupRecordingLogger(), maxWaitAttempts: 1, waitDelay: TimeSpan.Zero, CancellationToken.None);
 
         Assert.True(shouldServe);
+    }
+
+    // The sample seed ignores a failed demo user creation and still gives the administrator
+    // its role, so that seed must not be recorded as complete.
+    [Fact]
+    public async Task WaitModeAfterASeedThatCouldNotCreateTheDemoUserWaits()
+    {
+        await using var services = NewDatabaseStartupServices(
+            identity => identity.AddUserValidator<DatabaseStartupRejectDemoUserValidator>());
+        var seedLogger = new DatabaseStartupRecordingLogger();
+        await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.SeedThenServe, seedLogger, CancellationToken.None);
+
+        var shouldServe = await DatabaseStartup.RunAsync(services, DatabaseSeedingMode.WaitForSeedThenServe,
+            new DatabaseStartupRecordingLogger(), maxWaitAttempts: 2, waitDelay: TimeSpan.Zero, CancellationToken.None);
+
+        Assert.False(shouldServe);
+        Assert.Contains(seedLogger.Messages, message => message.StartsWith("Seeding left the sample accounts incomplete"));
     }
 
     // Identity migrations are applied before the seeding host creates the sample users,
@@ -192,17 +231,26 @@ public class DatabaseStartupTests
         return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
     }
 
-    private static ServiceProvider NewDatabaseStartupServices()
+    private static ServiceProvider NewDatabaseStartupServices(Action<IdentityBuilder>? configureIdentity = null)
     {
         var suffix = Guid.NewGuid();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDbContext<CatalogContext>(o => o.UseInMemoryDatabase($"DatabaseStartupCatalog-{suffix}"));
         services.AddDbContext<AppIdentityDbContext>(o => o.UseInMemoryDatabase($"DatabaseStartupIdentity-{suffix}"));
-        services.AddIdentityCore<ApplicationUser>()
+        var identity = services.AddIdentityCore<ApplicationUser>()
             .AddRoles<IdentityRole>()
             .AddEntityFrameworkStores<AppIdentityDbContext>();
+        configureIdentity?.Invoke(identity);
         return services.BuildServiceProvider();
+    }
+
+    private sealed class DatabaseStartupRejectDemoUserValidator : IUserValidator<ApplicationUser>
+    {
+        public Task<IdentityResult> ValidateAsync(UserManager<ApplicationUser> manager, ApplicationUser user) =>
+            Task.FromResult(user.UserName == AppIdentityDbContextSeed.DemoUserName
+                ? IdentityResult.Failed(new IdentityError { Description = "Demo user rejected by the test." })
+                : IdentityResult.Success);
     }
 
     private static async Task<int> CountCatalogItemsAsync(IServiceProvider services)
@@ -266,11 +314,14 @@ public class DatabaseStartupTests
             await database.ExecuteSqlRawAsync("INSERT INTO \"Catalog\" (\"Id\") VALUES (1)");
         }
 
-        // Only the columns the readiness probe joins on, standing in for the Identity schema.
+        // Only the columns these tests write and the readiness probe reads, standing in for the Identity schema.
         public async Task CreateIdentityTablesAsync()
         {
             using var scope = Services.CreateScope();
             var database = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database;
+            await database.ExecuteSqlRawAsync(
+                "CREATE TABLE \"AspNetUserTokens\" (\"UserId\" TEXT NOT NULL, \"LoginProvider\" TEXT NOT NULL, " +
+                "\"Name\" TEXT NOT NULL, \"Value\" TEXT NULL)");
             await database.ExecuteSqlRawAsync(
                 "CREATE TABLE \"AspNetUsers\" (\"Id\" TEXT NOT NULL PRIMARY KEY, \"NormalizedUserName\" TEXT NULL)");
             await database.ExecuteSqlRawAsync(
@@ -302,6 +353,16 @@ public class DatabaseStartupTests
             await database.ExecuteSqlRawAsync(
                 "INSERT INTO \"AspNetUsers\" (\"Id\", \"NormalizedUserName\") VALUES ('u2', {0})",
                 AppIdentityDbContextSeed.DemoUserName.ToUpperInvariant());
+        }
+
+        public async Task AddSeedCompletedMarkerAsync()
+        {
+            await AddSampleAccountsAsync();
+            using var scope = Services.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database;
+            await database.ExecuteSqlRawAsync(
+                "INSERT INTO \"AspNetUserTokens\" (\"UserId\", \"LoginProvider\", \"Name\", \"Value\") VALUES ('u1', {0}, {1}, 'True')",
+                DatabaseStartup.SeedCompletedTokenProvider, DatabaseStartup.SeedCompletedTokenName);
         }
 
         public async ValueTask DisposeAsync()

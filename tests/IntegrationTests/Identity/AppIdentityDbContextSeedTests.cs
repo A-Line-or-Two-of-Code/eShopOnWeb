@@ -12,10 +12,10 @@ namespace Microsoft.eShopWeb.IntegrationTests.Identity;
 
 public class AppIdentityDbContextSeedTests
 {
-    // A host in wait mode treats the administrator's role as proof that seeding finished,
-    // so a failed demo user creation must stop the seed before that role is written.
+    // Every startup path uses this seed, so a rejected demo user must not stop the
+    // administrator from being created and given its role.
     [Fact]
-    public async Task SeedAsyncStopsBeforeTheAdministratorRoleWhenTheDemoUserCannotBeCreated()
+    public async Task SeedAsyncStillGivesTheAdministratorItsRoleWhenTheDemoUserCannotBeCreated()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -29,13 +29,15 @@ public class AppIdentityDbContextSeedTests
         using var scope = provider.CreateScope();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => AppIdentityDbContextSeed.SeedAsync(
+        await AppIdentityDbContextSeed.SeedAsync(
             scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>(),
             userManager,
-            scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>()));
+            scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>());
 
+        Assert.Null(await userManager.FindByNameAsync(AppIdentityDbContextSeed.DemoUserName));
         var admin = await userManager.FindByNameAsync(AppIdentityDbContextSeed.AdminUserName);
-        Assert.Null(admin);
+        Assert.NotNull(admin);
+        Assert.True(await userManager.IsInRoleAsync(admin, BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS));
     }
 
     private sealed class RejectDemoUserValidator : IUserValidator<ApplicationUser>

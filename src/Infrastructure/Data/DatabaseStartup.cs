@@ -28,6 +28,14 @@ public static class DatabaseStartup
 {
     public const string ModeConfigurationKey = "DatabaseSeeding:Mode";
 
+    /// <summary>
+    /// The seeding host stores an Identity user token under this provider and name on the
+    /// sample administrator once it has checked both sample accounts. User tokens are not
+    /// added to sign-in claims, and the table already exists, so no migration is needed.
+    /// </summary>
+    public const string SeedCompletedTokenProvider = "eShopOnWeb.DatabaseStartup";
+    public const string SeedCompletedTokenName = "SampleSeedCompleted";
+
     private const int DefaultMaxWaitAttempts = 60;
     private static readonly TimeSpan DefaultWaitDelay = TimeSpan.FromSeconds(5);
 
@@ -124,10 +132,39 @@ public static class DatabaseStartup
             var roleManager = scopedProvider.GetRequiredService<RoleManager<IdentityRole>>();
             var identityContext = scopedProvider.GetRequiredService<AppIdentityDbContext>();
             await AppIdentityDbContextSeed.SeedAsync(identityContext, userManager, roleManager);
+            await MarkSeedCompletedAsync(userManager, logger);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "An error occurred seeding the DB.");
+        }
+    }
+
+    // The sample seed ignores a failed user creation, and a restored database can hold
+    // sample accounts from an older version that never checked them. So this host checks
+    // the outcome itself and records it; a waiting host trusts only that record. The record
+    // stays when an operator later removes the demo user, so restarts do not depend on it.
+    private static async Task MarkSeedCompletedAsync(UserManager<ApplicationUser> userManager, ILogger logger)
+    {
+        var demoUser = await userManager.FindByNameAsync(AppIdentityDbContextSeed.DemoUserName);
+        var adminUser = await userManager.FindByNameAsync(AppIdentityDbContextSeed.AdminUserName);
+        var adminHasRole = adminUser is not null && await userManager.IsInRoleAsync(adminUser,
+            BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS);
+
+        if (demoUser is null || adminUser is null || !adminHasRole)
+        {
+            logger.LogError(
+                "Seeding left the sample accounts incomplete, so hosts with {SettingKey} set to {Mode} will not start.",
+                ModeConfigurationKey, DatabaseSeedingMode.WaitForSeedThenServe);
+            return;
+        }
+
+        var result = await userManager.SetAuthenticationTokenAsync(adminUser,
+            SeedCompletedTokenProvider, SeedCompletedTokenName, bool.TrueString);
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Could not record that seeding completed: {string.Join(" ", result.Errors.Select(e => e.Description))}");
         }
     }
 
@@ -163,7 +200,9 @@ public static class DatabaseStartup
             return !await HasPendingMigrationsAsync(catalogContext, cancellationToken)
                 && !await HasPendingMigrationsAsync(identityContext, cancellationToken)
                 && await catalogContext.CatalogItems.AnyAsync(cancellationToken)
-                && await AdminHasAdministratorsRoleAsync(identityContext, cancellationToken);
+                && await identityContext.UserTokens.AnyAsync(token =>
+                    token.LoginProvider == SeedCompletedTokenProvider && token.Name == SeedCompletedTokenName,
+                    cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -172,24 +211,6 @@ public static class DatabaseStartup
             logger.LogDebug(ex, "The database is not ready yet.");
             return false;
         }
-    }
-
-    // Identity seeding adds the administrator to its role as its last write, and only after
-    // it has confirmed the demo user exists. So that membership shows a seeding host has
-    // created both sample accounts once, and a later removal of the demo user by an
-    // operator does not stop this host from starting.
-    private static Task<bool> AdminHasAdministratorsRoleAsync(AppIdentityDbContext identityContext,
-        CancellationToken cancellationToken)
-    {
-        var adminUserName = AppIdentityDbContextSeed.AdminUserName.ToUpperInvariant();
-        var administratorsRole = BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS.ToUpperInvariant();
-
-        return (from userRole in identityContext.UserRoles
-                join user in identityContext.Users on userRole.UserId equals user.Id
-                join role in identityContext.Roles on userRole.RoleId equals role.Id
-                where user.NormalizedUserName == adminUserName && role.NormalizedName == administratorsRole
-                select userRole)
-            .AnyAsync(cancellationToken);
     }
 
     // Migration history exists only for relational providers; the in-memory

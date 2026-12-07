@@ -23,10 +23,6 @@ public class AppIdentityDbContextSeed
 
         var defaultUser = new ApplicationUser { UserName = DemoUserName, Email = DemoUserName };
         await userManager.CreateAsync(defaultUser, AuthorizationConstants.DEFAULT_PASSWORD);
-        // The administrator's role is the last thing written, and other hosts read it as
-        // "seeding finished", so stop before that if the demo user does not exist.
-        _ = await userManager.FindByNameAsync(DemoUserName)
-            ?? throw new InvalidOperationException($"The seeded user '{DemoUserName}' could not be created.");
 
         string adminUserName = AdminUserName;
         var adminUser = new ApplicationUser { UserName = adminUserName, Email = adminUserName };
