@@ -1,5 +1,8 @@
 version: '3.4'
 
+# Both apps wait until SQL Server accepts a login. Only Web migrates and seeds the
+# databases; PublicApi waits until that work is in place, so the two hosts never
+# run the first migration at the same time.
 services:
   eshopwebmvc:
     image: ${DOCKER_REGISTRY-}eshopwebmvc
@@ -7,19 +10,32 @@ services:
       context: .
       dockerfile: src/Web/Dockerfile
     depends_on:
-      - "sqlserver"
+      sqlserver:
+        condition: service_healthy
   eshoppublicapi:
     image: ${DOCKER_REGISTRY-}eshoppublicapi
     build:
       context: .
       dockerfile: src/PublicApi/Dockerfile
+    environment:
+      - DatabaseSeeding__Mode=WaitForSeedThenServe
     depends_on:
-      - "sqlserver"
+      sqlserver:
+        condition: service_healthy
   sqlserver:
-    image: mcr.microsoft.com/azure-sql-edge
+    # This image ships sqlcmd for the login probe below; azure-sql-edge has no
+    # client tools on arm64 and is retired. On arm64 hosts it runs under emulation.
+    image: mcr.microsoft.com/mssql/server:2022-latest
     ports:
       - "1433:1433"
     environment:
-      - SA_PASSWORD=@someThingComplicated1234
+      - MSSQL_SA_PASSWORD=@someThingComplicated1234
       - ACCEPT_EULA=Y
-
+    healthcheck:
+      # A real login, not an open port: the port opens before logins succeed.
+      # -C trusts the container's self-signed certificate.
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
