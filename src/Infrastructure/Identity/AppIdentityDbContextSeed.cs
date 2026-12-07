@@ -77,10 +77,12 @@ public class AppIdentityDbContextSeed
     }
 
     // Removing the password stops password sign-in and changes the security stamp, which ends sessions and
-    // tokens issued with the published password. A password an operator already changed does not match, so it stays.
+    // tokens issued with the published password. A password that was already changed does not match, so it stays.
     private static async Task DisableSampleCredentialsAsync(
         AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager)
     {
+        await RevokeSampleAdministratorAsync(identityDbContext, userManager);
+
         foreach (var userName in SampleAccounts.UserNames)
         {
             var user = await userManager.FindByNameAsync(userName);
@@ -103,6 +105,38 @@ public class AppIdentityDbContextSeed
         }
     }
 
+    // Anyone could sign in with the published password on an earlier deployment and change it, so a changed
+    // password does not prove the operator holds the sample administrator. Outside Development it stops being an
+    // administrator, and its security stamp changes so its existing sessions and tokens end.
+    private static async Task RevokeSampleAdministratorAsync(
+        AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager)
+    {
+        var admin = await userManager.FindByNameAsync(SampleAccounts.AdminUserName);
+        if (admin is null || !await userManager.IsInRoleAsync(admin, AdministratorsRole))
+        {
+            return;
+        }
+
+        var stampBefore = await userManager.GetSecurityStampAsync(admin);
+        var result = await userManager.RemoveFromRoleAsync(admin, AdministratorsRole);
+        if (result.Succeeded)
+        {
+            result = await userManager.UpdateSecurityStampAsync(admin);
+        }
+
+        if (!result.Succeeded)
+        {
+            // Web and PublicApi seed the same database at startup, so the other host may have done this first.
+            // Only a stored row that is still an administrator with its old stamp is a failure.
+            await identityDbContext.Entry(admin).ReloadAsync();
+            if (await userManager.IsInRoleAsync(admin, AdministratorsRole)
+                || await userManager.GetSecurityStampAsync(admin) == stampBefore)
+            {
+                EnsureSucceeded(result, $"revoke the administrator role of '{SampleAccounts.AdminUserName}'");
+            }
+        }
+    }
+
     private static async Task ProvisionAdministratorAsync(
         UserManager<ApplicationUser> userManager, AdministratorProvisioning administrator)
     {
@@ -117,21 +151,14 @@ public class AppIdentityDbContextSeed
         }
 
         // An existing administrator keeps the password it has now, so a restart never undoes an operator's change.
-        if (await userManager.IsInRoleAsync(user, AdministratorsRole))
-        {
-            return;
-        }
-
-        // Anyone can register an account, so an existing one is promoted only when the private password proves
-        // the operator controls it.
-        if (!await userManager.CheckPasswordAsync(user, administrator.Password))
+        // An existing account that is not an administrator is never promoted: anyone can register one, and sessions
+        // opened on it before the promotion would gain administrator access.
+        if (!await userManager.IsInRoleAsync(user, AdministratorsRole))
         {
             throw new InvalidOperationException(
-                $"The user named in '{AdministratorProvisioning.EmailKey}' already exists and " +
-                $"'{AdministratorProvisioning.PasswordKey}' does not sign in to it, so it was not made an administrator.");
+                $"The user named in '{AdministratorProvisioning.EmailKey}' already exists and is not an " +
+                "administrator, so it was not made one. Configure an email that no account uses.");
         }
-
-        await EnsureInAdministratorsRoleAsync(userManager, user);
     }
 
     private static async Task EnsureInAdministratorsRoleAsync(UserManager<ApplicationUser> userManager, ApplicationUser user)

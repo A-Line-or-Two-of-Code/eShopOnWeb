@@ -47,7 +47,7 @@ public class AppIdentityDbContextSeedTests
     }
 
     [Fact]
-    public async Task ProductionSeedKeepsASamplePasswordTheOperatorChanged()
+    public async Task ProductionSeedKeepsAChangedSamplePasswordButRevokesItsAdministratorRole()
     {
         await using (var development = OpenStore(Development))
         {
@@ -70,7 +70,29 @@ public class AppIdentityDbContextSeedTests
         var reloaded = await after.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
         Assert.NotNull(reloaded);
         Assert.True(await after.UserManager.CheckPasswordAsync(reloaded, OperatorPassword));
-        Assert.Equal(stampBefore, await after.UserManager.GetSecurityStampAsync(reloaded));
+        Assert.False(await after.UserManager.IsInRoleAsync(reloaded, AdministratorsRole));
+        Assert.NotEqual(stampBefore, await after.UserManager.GetSecurityStampAsync(reloaded));
+    }
+
+    [Fact]
+    public async Task ChangingASampleAccountBackToThePublishedPasswordFailsOutsideDevelopment()
+    {
+        await using (var development = OpenStore(Development))
+        {
+            await development.SeedAsync(administrator: null);
+            var admin = await development.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+            Assert.True((await development.UserManager.ChangePasswordAsync(
+                admin!, AuthorizationConstants.DEFAULT_PASSWORD, OperatorPassword)).Succeeded);
+        }
+
+        await using var production = OpenStore(Production);
+        var stored = await production.UserManager.FindByNameAsync(SampleAccounts.AdminUserName);
+        var result = await production.UserManager.ChangePasswordAsync(
+            stored!, OperatorPassword, AuthorizationConstants.DEFAULT_PASSWORD);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Errors, error => error.Code == SampleAccountPasswordValidator.PublishedPasswordErrorCode);
+        Assert.False(await production.UserManager.CheckPasswordAsync(stored!, AuthorizationConstants.DEFAULT_PASSWORD));
     }
 
     [Fact]
@@ -88,15 +110,16 @@ public class AppIdentityDbContextSeedTests
     }
 
     [Fact]
-    public async Task ProvisioningPromotesAnExistingUserWhosePasswordMatches()
+    public async Task ProvisioningRefusesToPromoteAnExistingUserEvenWhenItsPasswordMatches()
     {
         await using var store = OpenStore(Production);
         var user = new ApplicationUser { UserName = OperatorEmail, Email = OperatorEmail };
         Assert.True((await store.UserManager.CreateAsync(user, OperatorPassword)).Succeeded);
 
-        await store.SeedAsync(AdministratorProvisioning.Resolve(OperatorEmail, OperatorPassword));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.SeedAsync(AdministratorProvisioning.Resolve(OperatorEmail, OperatorPassword)));
 
-        Assert.True(await store.UserManager.IsInRoleAsync(user, AdministratorsRole));
+        Assert.False(await store.UserManager.IsInRoleAsync(user, AdministratorsRole));
     }
 
     [Fact]
@@ -222,6 +245,8 @@ public class AppIdentityDbContextSeedTests
                 .AddRoles<IdentityRole>()
                 .AddEntityFrameworkStores<AppIdentityDbContext>();
             services.AddScoped<IUserValidator<ApplicationUser>>(_ => new SampleUserNameValidator(environmentName));
+            services.AddScoped<IPasswordValidator<ApplicationUser>>(
+                _ => new SampleAccountPasswordValidator(environmentName));
             _provider = services.BuildServiceProvider();
             _scope = _provider.CreateAsyncScope();
         }

@@ -133,18 +133,20 @@ In every other environment, create the administrator from private settings. Set 
 
 - When no user has that email, it creates the user with that password and makes it an administrator.
 - When the user is already an administrator, it leaves the user alone. A restart never resets a password you have since changed.
-- When someone else already registered that email, it makes the user an administrator only if the configured password signs in to it. Otherwise it reports an error and makes nobody an administrator.
+- When a user that is not an administrator already has that email, it reports an error and makes nobody an administrator. Anyone can register an account, so an existing account is never promoted. Choose an email that no account uses.
 
-In every environment, the app refuses to start when only one of the two settings is set, when the email is one of the sample user names, or when the password is the published sample password. Without either setting, no administrator is created. Outside `Development`, any failure while preparing the identity database stops the app instead of being logged and ignored. Such failures include a password that does not meet the app's password rules, an email that someone else registered, and a database that is not reachable yet. In `Development` these failures are logged and the app keeps running.
+Set these settings on the Web app only, as the Compose file does. Both apps prepare the same identity database at startup, so if both create the administrator at the same moment, one of them can fail.
+
+In every environment, the app refuses to start when only one of the two settings is set, when the email is one of the sample user names, or when the password is the published sample password. Without either setting, no administrator is created. Outside `Development`, any failure while preparing the identity database stops the app instead of being logged and ignored. Such failures include a password that does not meet the app's password rules, an email that an existing account uses, and a database that is not reachable yet. In `Development` these failures are logged and the app keeps running.
 
 ### Upgrading a deployment that has the sample accounts
 
 A database created by an earlier version holds both sample accounts with the published password. When a host outside `Development` starts on such a database, it disables the published credentials:
 
 - It removes the password from each sample account that still has the published password, so nobody can sign in to it. The account rows and their baskets and orders stay.
-- A sample account whose password you already changed keeps that password, and you can still sign in to it.
-- Removing the password changes the account's security stamp. A sample account's sign-in cookies and admin API tokens are refused when they do not carry its current security stamp. Sessions and tokens obtained with the published password therefore stop working, and so do admin API tokens for these accounts issued by an earlier version. Sign in again to get new ones.
-- The sample user names can no longer be registered.
+- A sample account whose password was already changed keeps that password. Anyone could have changed it while the published password worked, so `admin@microsoft.com` stops being an administrator in any case. Use the private administrator settings above for administration.
+- Removing the password or the administrator role changes the account's security stamp. A sample account's sign-in cookies and admin API tokens are refused when they do not carry its current security stamp. Sessions and tokens issued before the upgrade therefore stop working. Sign in again to get new ones.
+- A sample account cannot be given the published password again, and the sample user names can no longer be registered.
 
 To finish the upgrade, set the private administrator settings described above. Also switch both apps to a new `Authentication__JwtSigningKey` at the same time (see [The JWT signing key](#the-jwt-signing-key)). That ends every token issued before the upgrade, not only those for the sample accounts.
 

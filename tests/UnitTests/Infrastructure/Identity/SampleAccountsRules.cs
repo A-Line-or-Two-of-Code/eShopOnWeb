@@ -12,6 +12,12 @@ public class SampleAccountsRules
     }
 
     [Fact]
+    public void IsReservedGivenAdminNameWithTrailingSpacesInProduction()
+    {
+        Assert.True(SampleAccounts.IsReservedIn("admin@microsoft.com  ", "Production"));
+    }
+
+    [Fact]
     public void IsReservedGivenDemoUserNameInDocker()
     {
         Assert.True(SampleAccounts.IsReservedIn("demouser@microsoft.com", "Docker"));

@@ -22,11 +22,12 @@ public static class SampleAccounts
         !SampleSecrets.AreAllowedIn(environmentName) && IsSampleUserName(userName);
 
     /// <summary>
-    /// True when <paramref name="userName"/> is one of the published sample user names, ignoring case.
+    /// True when <paramref name="userName"/> is one of the published sample user names, ignoring case and trailing
+    /// spaces, because SQL Server ignores trailing spaces when it compares strings.
     /// </summary>
     public static bool IsSampleUserName(string? userName) =>
         userName is not null
-        && UserNames.Any(name => string.Equals(name, userName, StringComparison.OrdinalIgnoreCase));
+        && UserNames.Any(name => string.Equals(name, userName.TrimEnd(' '), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// True when a session or token carries the user's current security stamp. Disabling a sample account changes

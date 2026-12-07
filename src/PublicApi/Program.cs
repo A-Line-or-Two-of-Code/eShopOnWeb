@@ -36,9 +36,11 @@ Microsoft.eShopWeb.Infrastructure.Dependencies.ConfigureServices(builder.Configu
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>()
         .AddEntityFrameworkStores<AppIdentityDbContext>()
         .AddDefaultTokenProviders();
-// Registered after AddIdentity, which only adds its default user validator when none is registered yet.
+// Registered after AddIdentity, which only adds its default validators when none is registered yet.
 builder.Services.AddScoped<IUserValidator<ApplicationUser>>(
     _ => new SampleUserNameValidator(builder.Environment.EnvironmentName));
+builder.Services.AddScoped<IPasswordValidator<ApplicationUser>>(
+    _ => new SampleAccountPasswordValidator(builder.Environment.EnvironmentName));
 var administrator = AdministratorProvisioning.Resolve(
     builder.Configuration[AdministratorProvisioning.EmailKey],
     builder.Configuration[AdministratorProvisioning.PasswordKey]);
