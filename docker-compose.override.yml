@@ -3,18 +3,20 @@ services:
  eshopwebmvc:
    environment:
      - ASPNETCORE_ENVIRONMENT=Docker
-     - ASPNETCORE_URLS=http://+:80
+     - ASPNETCORE_URLS=http://+:8080
+     - Authentication__JwtSigningKey=${ESHOP_JWT_SIGNING_KEY:?Set ESHOP_JWT_SIGNING_KEY to a random value of at least 32 bytes}
    ports:
-     - "5106:80"
+     - "5106:8080"
    volumes:
-     - ~/.aspnet/https:/root/.aspnet/https:ro
-     - ~/.microsoft/usersecrets:/root/.microsoft/usersecrets:ro
+     - ~/.aspnet/https:/home/app/.aspnet/https:ro
+     - ~/.microsoft/usersecrets:/home/app/.microsoft/usersecrets:ro
  eshoppublicapi:
    environment:
      - ASPNETCORE_ENVIRONMENT=Docker
-     - ASPNETCORE_URLS=http://+:80
+     - ASPNETCORE_URLS=http://+:8080
+     - Authentication__JwtSigningKey=${ESHOP_JWT_SIGNING_KEY:?Set ESHOP_JWT_SIGNING_KEY to a random value of at least 32 bytes}
    ports:
-     - "5200:80"
+     - "5200:8080"
    volumes:
-     - ~/.aspnet/https:/root/.aspnet/https:ro
-     - ~/.microsoft/usersecrets:/root/.microsoft/usersecrets:ro
+     - ~/.aspnet/https:/home/app/.aspnet/https:ro
+     - ~/.microsoft/usersecrets:/home/app/.microsoft/usersecrets:ro

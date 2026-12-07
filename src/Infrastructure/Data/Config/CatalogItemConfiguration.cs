@@ -22,6 +22,9 @@ public class CatalogItemConfiguration : IEntityTypeConfiguration<CatalogItem>
             .IsRequired(true)
             .HasColumnType("decimal(18,2)");
 
+        builder.Property(ci => ci.Description)
+            .IsRequired(false);
+
         builder.Property(ci => ci.PictureUri)
             .IsRequired(false);
 

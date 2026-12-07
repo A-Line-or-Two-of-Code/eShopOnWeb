@@ -121,7 +121,7 @@ public class ManageController : Controller
         var code = await _userManager.GenerateEmailConfirmationTokenAsync(user);
         var callbackUrl = Url.EmailConfirmationLink(user.Id, code, Request.Scheme);
         Guard.Against.Null(callbackUrl, nameof(callbackUrl));
-        var email = user.Email;
+        var email = user.Email ?? throw new ArgumentNullException(nameof(user.Email));
         await _emailSender.SendEmailConfirmationAsync(email, callbackUrl);
 
         StatusMessage = "Verification email sent. Please check your email.";
@@ -162,7 +162,9 @@ public class ManageController : Controller
             throw new ApplicationException($"Unable to load user with ID '{_userManager.GetUserId(User)}'.");
         }
 
-        var changePasswordResult = await _userManager.ChangePasswordAsync(user, model.OldPassword, model.NewPassword);
+        var changePasswordResult = await _userManager.ChangePasswordAsync(user,
+            model.OldPassword ?? throw new ArgumentNullException(nameof(model.OldPassword)),
+            model.NewPassword ?? throw new ArgumentNullException(nameof(model.NewPassword)));
         if (!changePasswordResult.Succeeded)
         {
             AddErrors(changePasswordResult);
@@ -211,7 +213,8 @@ public class ManageController : Controller
             throw new ApplicationException($"Unable to load user with ID '{_userManager.GetUserId(User)}'.");
         }
 
-        var addPasswordResult = await _userManager.AddPasswordAsync(user, model.NewPassword);
+        var addPasswordResult = await _userManager.AddPasswordAsync(user,
+            model.NewPassword ?? throw new ArgumentNullException(nameof(model.NewPassword)));
         if (!addPasswordResult.Succeeded)
         {
             AddErrors(addPasswordResult);
@@ -294,7 +297,9 @@ public class ManageController : Controller
             throw new ApplicationException($"Unable to load user with ID '{_userManager.GetUserId(User)}'.");
         }
 
-        var result = await _userManager.RemoveLoginAsync(user, model.LoginProvider, model.ProviderKey);
+        var result = await _userManager.RemoveLoginAsync(user,
+            model.LoginProvider ?? throw new ArgumentNullException(nameof(model.LoginProvider)),
+            model.ProviderKey ?? throw new ArgumentNullException(nameof(model.ProviderKey)));
         if (!result.Succeeded)
         {
             throw new ApplicationException($"Unexpected error occurred removing external login for user with ID '{user.Id}'.");
@@ -410,7 +415,8 @@ public class ManageController : Controller
         var verificationCode = model.Code?.Replace(" ", string.Empty).Replace("-", string.Empty);
 
         var is2faTokenValid = await _userManager.VerifyTwoFactorTokenAsync(
-            user, _userManager.Options.Tokens.AuthenticatorTokenProvider, verificationCode);
+            user, _userManager.Options.Tokens.AuthenticatorTokenProvider,
+            verificationCode ?? throw new ArgumentNullException(nameof(model.Code)));
 
         if (!is2faTokenValid)
         {
@@ -422,7 +428,7 @@ public class ManageController : Controller
         await _userManager.SetTwoFactorEnabledAsync(user, true);
         _logger.LogInformation("User with ID {UserId} has enabled 2FA with an authenticator app.", user.Id);
         var recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
-        TempData[RecoveryCodesKey] = recoveryCodes.ToArray();
+        TempData[RecoveryCodesKey] = (recoveryCodes ?? throw new InvalidOperationException("No recovery codes were generated.")).ToArray();
 
         return RedirectToAction(nameof(ShowRecoveryCodes));
     }
@@ -468,7 +474,7 @@ public class ManageController : Controller
         var recoveryCodes = await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10);
         _logger.LogInformation("User with ID {UserId} has generated new 2FA recovery codes.", user.Id);
 
-        var model = new ShowRecoveryCodesViewModel { RecoveryCodes = recoveryCodes.ToArray() };
+        var model = new ShowRecoveryCodesViewModel { RecoveryCodes = (recoveryCodes ?? throw new InvalidOperationException("No recovery codes were generated.")).ToArray() };
 
         return View(nameof(ShowRecoveryCodes), model);
     }
@@ -533,8 +539,13 @@ public class ManageController : Controller
             unformattedKey = await _userManager.GetAuthenticatorKeyAsync(user);
         }
 
+        if (unformattedKey == null)
+        {
+            throw new InvalidOperationException($"No authenticator key could be generated for user with ID '{user.Id}'.");
+        }
+
         model.SharedKey = FormatKey(unformattedKey);
-        model.AuthenticatorUri = GenerateQrCodeUri(user.Email, unformattedKey);
+        model.AuthenticatorUri = GenerateQrCodeUri(user.Email ?? throw new ArgumentNullException(nameof(user.Email)), unformattedKey);
     }
 
 }

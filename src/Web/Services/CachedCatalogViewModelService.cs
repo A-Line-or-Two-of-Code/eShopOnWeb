@@ -21,30 +21,39 @@ public class CachedCatalogViewModelService : ICatalogViewModelService
 
     public async Task<IEnumerable<SelectListItem>> GetBrands()
     {
-        return await _cache.GetOrCreateAsync(CacheHelpers.GenerateBrandsCacheKey(), async entry =>
+        var cacheKey = CacheHelpers.GenerateBrandsCacheKey();
+        var brands = await _cache.GetOrCreateAsync(cacheKey, async entry =>
                 {
                     entry.SlidingExpiration = CacheHelpers.DefaultCacheDuration;
                     return await _catalogViewModelService.GetBrands();
                 });
+        return brands ?? throw NullCacheEntry(cacheKey);
     }
 
     public async Task<CatalogIndexViewModel> GetCatalogItems(int pageIndex, int itemsPage, int? brandId, int? typeId)
     {
         var cacheKey = CacheHelpers.GenerateCatalogItemCacheKey(pageIndex, Constants.ITEMS_PER_PAGE, brandId, typeId);
 
-        return await _cache.GetOrCreateAsync(cacheKey, async entry =>
+        var catalogItems = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.SlidingExpiration = CacheHelpers.DefaultCacheDuration;
             return await _catalogViewModelService.GetCatalogItems(pageIndex, itemsPage, brandId, typeId);
         });
+        return catalogItems ?? throw NullCacheEntry(cacheKey);
     }
 
     public async Task<IEnumerable<SelectListItem>> GetTypes()
     {
-        return await _cache.GetOrCreateAsync(CacheHelpers.GenerateTypesCacheKey(), async entry =>
+        var cacheKey = CacheHelpers.GenerateTypesCacheKey();
+        var types = await _cache.GetOrCreateAsync(cacheKey, async entry =>
         {
             entry.SlidingExpiration = CacheHelpers.DefaultCacheDuration;
             return await _catalogViewModelService.GetTypes();
         });
+        return types ?? throw NullCacheEntry(cacheKey);
     }
+
+    // The factories above never return null, so a null here means another writer stored null under the key.
+    private static InvalidOperationException NullCacheEntry(string cacheKey) =>
+        new($"The cache entry '{cacheKey}' holds no value.");
 }

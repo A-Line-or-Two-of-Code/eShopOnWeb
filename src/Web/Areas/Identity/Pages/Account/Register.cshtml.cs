@@ -68,8 +68,10 @@ public class RegisterModel : PageModel
         returnUrl = returnUrl ?? Url.Content("~/");
         if (ModelState.IsValid)
         {
-            var user = new ApplicationUser { UserName = Input?.Email, Email = Input?.Email };
-            var result = await _userManager.CreateAsync(user, Input?.Password);
+            var email = Input?.Email ?? throw new ArgumentNullException(nameof(InputModel.Email));
+            var user = new ApplicationUser { UserName = email, Email = email };
+            var result = await _userManager.CreateAsync(user,
+                Input.Password ?? throw new ArgumentNullException(nameof(InputModel.Password)));
             if (result.Succeeded)
             {
                 _logger.LogInformation("User created a new account with password.");
@@ -82,7 +84,7 @@ public class RegisterModel : PageModel
                     protocol: Request.Scheme);
 
                 Guard.Against.Null(callbackUrl, nameof(callbackUrl));
-                await _emailSender.SendEmailAsync(Input?.Email, "Confirm your email",
+                await _emailSender.SendEmailAsync(email, "Confirm your email",
                     $"Please confirm your account by <a href='{HtmlEncoder.Default.Encode(callbackUrl)}'>clicking here</a>.");
 
                 await _signInManager.SignInAsync(user, isPersistent: false);

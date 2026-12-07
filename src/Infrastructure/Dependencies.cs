@@ -11,9 +11,10 @@ public static class Dependencies
     public static void ConfigureServices(IConfiguration configuration, IServiceCollection services)
     {
         var useOnlyInMemoryDatabase = false;
-        if (configuration["UseOnlyInMemoryDatabase"] != null)
+        var useOnlyInMemoryDatabaseSetting = configuration["UseOnlyInMemoryDatabase"];
+        if (useOnlyInMemoryDatabaseSetting != null)
         {
-            useOnlyInMemoryDatabase = bool.Parse(configuration["UseOnlyInMemoryDatabase"]);
+            useOnlyInMemoryDatabase = bool.Parse(useOnlyInMemoryDatabaseSetting);
         }
 
         if (useOnlyInMemoryDatabase)
