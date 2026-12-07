@@ -6,8 +6,12 @@
 # The .NET 10 reader test (StoredOrderUpgradeCheck in tests/IntegrationTests) then loads those
 # orders and compares every line with the manifest.
 #
+# Run it only against a disposable SQL Server, such as the CI job's service container. The check
+# never deletes a database: a delete by name cannot be tied to the database this run created, so
+# the fixture database "eShopUpgradeCheck_<random>" stays until that server is removed.
+#
 # Requires:
-#   ESHOP_UPGRADE_CHECK_SERVER  connection string to the SQL Server, without a database name.
+#   ESHOP_UPGRADE_CHECK_SERVER  connection string to the disposable SQL Server, without a database name.
 #                               EF Core 10 validates the server certificate, so a throwaway local
 #                               container with a self-signed certificate needs
 #                               TrustServerCertificate=True; keep validation on for a server
@@ -16,7 +20,6 @@
 #
 # Exits 0 only when "dotnet test" succeeded and reader-result-check.sh reads, from the complete
 # test results file, that the named reader test ran once and passed.
-# It drops only a database the writer proved it created (see the ownership marker in the writer).
 set -eu
 
 reader_test_name="StoredOrderUpgradeCheck.OrdersSavedByDotNet6ReadBackIntactOnSqlServer"
@@ -53,22 +56,7 @@ ESHOP_UPGRADE_CHECK_MANIFEST="$manifest_path"
 ESHOP_UPGRADE_CHECK_REQUIRED=1
 export ESHOP_UPGRADE_CHECK_CONNECTION ESHOP_UPGRADE_CHECK_MANIFEST ESHOP_UPGRADE_CHECK_REQUIRED
 
-cleanup() {
-    status=$?
-    # The writer creates this marker only after CREATE DATABASE succeeded; without it the
-    # database is not this run's, so nothing is dropped.
-    if [ -f "$manifest_path.owned" ]; then
-        if ! dotnet run --project "$writer_project" --configuration Release --no-build -- drop "$manifest_path"; then
-            # The marker is what lets a later drop prove ownership, so it is kept for a retry.
-            echo "Could not drop database '$database_name'. Its ownership marker is kept at $manifest_path.owned; retry with: dotnet run --project $writer_project -- drop $manifest_path" >&2
-            [ "$status" -ne 0 ] || status=1
-            exit "$status"
-        fi
-    fi
-    rm -rf "$work_dir"
-    exit "$status"
-}
-trap cleanup EXIT
+trap 'rm -rf "$work_dir"' EXIT
 trap 'exit 130' INT TERM
 
 echo "Writing orders under .NET 6 to database '$database_name'."
