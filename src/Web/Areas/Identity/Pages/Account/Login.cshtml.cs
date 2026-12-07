@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.eShopWeb.ApplicationCore.Exceptions;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.Infrastructure.Identity;
 
@@ -113,7 +114,18 @@ public class LoginModel : PageModel
             if (Guid.TryParse(anonymousId, out var _))
             {
                 Guard.Against.NullOrEmpty(userName, nameof(userName));
-                await _basketService.TransferBasketAsync(anonymousId, userName);
+                try
+                {
+                    await _basketService.TransferBasketAsync(anonymousId, userName);
+                }
+                catch (TransactionsNotSupportedException transactionsNotSupportedException)
+                {
+                    // Nothing was written. The user is already signed in, so keep the sign-in and
+                    // keep the cookie: the anonymous basket stays reachable after signing out.
+                    _logger.LogWarning("Kept the anonymous basket separate at sign-in. {Reason}",
+                        transactionsNotSupportedException.Message);
+                    return;
+                }
             }
             Response.Cookies.Delete(Constants.BASKET_COOKIENAME);
         }
