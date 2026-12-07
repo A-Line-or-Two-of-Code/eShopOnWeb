@@ -23,8 +23,10 @@ namespace Microsoft.eShopWeb.UpgradeChecks.StoredOrderWriter;
 //                         migrations, saves the orders and records them in the manifest.
 //   drop <manifestPath>   drops that database, but only when this program created it.
 //
-// Ownership is recorded in "<manifestPath>.owned", written only after CREATE DATABASE succeeds.
-// Without it, a name that was already taken could lead cleanup to drop someone else's database.
+// Ownership is recorded in "<manifestPath>.owned", written only after CREATE DATABASE succeeds:
+// the database name and the database_guid SQL Server assigned to it. drop deletes the database
+// only when the server still holds that name with that guid, so a name that was already taken,
+// or the same name on another server or re-created later, is never dropped.
 public static class Program
 {
     private const string ConnectionVariable = "ESHOP_UPGRADE_CHECK_CONNECTION";
@@ -108,7 +110,9 @@ public static class Program
             Console.Error.WriteLine($"Could not create database '{databaseName}'; it is not this run's to use or drop. {exception.Message}");
             return 1;
         }
-        await File.WriteAllTextAsync(OwnershipMarkerPath(manifestPath), databaseName);
+        var databaseGuid = await FindDatabaseGuidAsync(connectionString, databaseName)
+            ?? throw new InvalidOperationException($"Database '{databaseName}' was created but its database_guid could not be read.");
+        await File.WriteAllTextAsync(OwnershipMarkerPath(manifestPath), $"{databaseName}{Environment.NewLine}{databaseGuid}");
 
         await context.Database.MigrateAsync();
 
@@ -135,10 +139,24 @@ public static class Program
             return 1;
         }
 
-        var ownedDatabase = (await File.ReadAllTextAsync(markerPath)).Trim();
-        if (ownedDatabase != databaseName)
+        var marker = (await File.ReadAllLinesAsync(markerPath)).Select(line => line.Trim()).ToArray();
+        if (marker.Length != 2 || !Guid.TryParse(marker[1], out var ownedDatabaseGuid))
         {
-            Console.Error.WriteLine($"The ownership marker names '{ownedDatabase}', not '{databaseName}'; nothing was dropped.");
+            Console.Error.WriteLine($"The ownership marker at {markerPath} does not hold a database name and database_guid; nothing was dropped.");
+            return 1;
+        }
+        if (marker[0] != databaseName)
+        {
+            Console.Error.WriteLine($"The ownership marker names '{marker[0]}', not '{databaseName}'; nothing was dropped.");
+            return 1;
+        }
+
+        // A name can be reused, on another server or after a drop and re-create; the database_guid
+        // SQL Server assigned at creation cannot, so it is what proves this is the database we created.
+        var currentDatabaseGuid = await FindDatabaseGuidAsync(connectionString, databaseName);
+        if (currentDatabaseGuid != ownedDatabaseGuid)
+        {
+            Console.Error.WriteLine($"'{databaseName}' on this server is not the database this run created (database_guid {currentDatabaseGuid?.ToString() ?? "none"}, expected {ownedDatabaseGuid}); nothing was dropped.");
             return 1;
         }
 
@@ -150,10 +168,26 @@ public static class Program
         return 0;
     }
 
+    // Returns the database_guid SQL Server gave the named database when it was created, or null when
+    // the server has no database of that name.
+    private static async Task<Guid?> FindDatabaseGuidAsync(string connectionString, string databaseName)
+    {
+        await using var connection = new SqlConnection(MasterConnectionString(connectionString));
+        await connection.OpenAsync();
+        await using var command = new SqlCommand(
+            "SELECT database_guid FROM sys.database_recovery_status WHERE database_id = DB_ID(@databaseName)",
+            connection);
+        command.Parameters.AddWithValue("@databaseName", databaseName);
+        return await command.ExecuteScalarAsync() is Guid databaseGuid ? databaseGuid : null;
+    }
+
+    private static string MasterConnectionString(string connectionString) =>
+        new SqlConnectionStringBuilder(connectionString) { InitialCatalog = "master" }.ConnectionString;
+
     // A server container can accept TCP connections before it accepts logins, so retry until one succeeds.
     private static async Task<bool> WaitForServerAsync(string connectionString)
     {
-        var masterConnectionString = new SqlConnectionStringBuilder(connectionString) { InitialCatalog = "master" }.ConnectionString;
+        var masterConnectionString = MasterConnectionString(connectionString);
         var deadline = DateTime.UtcNow + ServerWaitLimit;
         while (true)
         {

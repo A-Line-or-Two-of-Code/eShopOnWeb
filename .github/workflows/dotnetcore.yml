@@ -49,6 +49,9 @@ jobs:
           6.0.x
           10.0.x
 
+    - name: Test the reader result check
+      run: sh tests/UpgradeChecks/reader-result-check.test.sh
+
     - name: Run the stored order upgrade check
       env:
         ESHOP_UPGRADE_CHECK_SERVER: Server=localhost,1433;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True

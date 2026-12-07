@@ -12,8 +12,8 @@
 #                               self-signed server certificate).
 #   a .NET 6 runtime and the .NET 10 SDK.
 #
-# Exits 0 only when the named reader test ran and passed. "dotnet test" also exits 0 when the
-# test is skipped or the filter matches nothing, so the script reads the results file instead.
+# Exits 0 only when the named reader test ran and passed, as reader-result-check.sh reads it
+# from the test results file.
 # It drops only a database the writer proved it created (see the ownership marker in the writer).
 set -eu
 
@@ -23,6 +23,7 @@ reader_test_filter="FullyQualifiedName=Microsoft.eShopWeb.IntegrationTests.Upgra
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 writer_project="$repo_root/tests/UpgradeChecks/StoredOrderWriter.Net6/StoredOrderWriter.Net6.csproj"
 reader_project="$repo_root/tests/IntegrationTests/IntegrationTests.csproj"
+. "$repo_root/tests/UpgradeChecks/reader-result-check.sh"
 
 not_run() {
     echo "NOT RUN: $1" >&2
@@ -63,36 +64,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# Prints why the results file does not show exactly one run of the reader test that passed,
-# or nothing when it does.
-describe_reader_result_problem() {
-    results_file=$1
-    if [ ! -f "$results_file" ]; then
-        echo "no test results file was written."
-        return
-    fi
-    results=$(grep -o '<UnitTestResult [^>]*>' "$results_file" || true)
-    result_count=$(printf '%s' "$results" | grep -c 'UnitTestResult' || true)
-    if [ "$result_count" -ne 1 ]; then
-        echo "expected exactly one test result, found $result_count; the filter must select only $reader_test_name."
-        return
-    fi
-    case $results in
-        *"$reader_test_name\""*) ;;
-        *)
-            echo "the one test result is not $reader_test_name."
-            return
-            ;;
-    esac
-    case $results in
-        *'outcome="Passed"'*) ;;
-        *)
-            echo "$reader_test_name did not pass: $(printf '%s' "$results" | grep -o 'outcome="[^"]*"')."
-            return
-            ;;
-    esac
-}
-
 echo "Writing orders under .NET 6 to database '$database_name'."
 dotnet build "$writer_project" --configuration Release
 dotnet run --project "$writer_project" --configuration Release --no-build -- write "$manifest_path"
@@ -105,7 +76,7 @@ dotnet test "$reader_project" --configuration Release \
     --logger "trx;LogFileName=$(basename "$results_file")" \
     --results-directory "$work_dir" || true
 
-problem=$(describe_reader_result_problem "$results_file")
+problem=$(describe_reader_result_problem "$results_file" "$reader_test_name")
 if [ -n "$problem" ]; then
     echo "Stored order upgrade check FAILED: $problem" >&2
     exit 1
