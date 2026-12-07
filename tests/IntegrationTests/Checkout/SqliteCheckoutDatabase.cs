@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -66,7 +67,8 @@ public sealed class SqliteCheckoutDatabase : IDisposable
             new EfRepository<Order>(context),
             new UriComposer(new CatalogSettings()));
         var basketService = new BasketService(basketRepository, new Mock<IAppLogger<BasketService>>().Object);
-        return new CheckoutService(orderService, basketService);
+        var unitOfWork = new EfUnitOfWork(context, new Mock<IAppLogger<EfUnitOfWork>>().Object);
+        return new CheckoutService(unitOfWork, orderService, basketService);
     }
 
     /// <summary>Adds a catalog item and returns its id.</summary>
@@ -83,6 +85,20 @@ public sealed class SqliteCheckoutDatabase : IDisposable
         context.CatalogItems.Add(item);
         context.SaveChanges();
         return item.Id;
+    }
+
+    /// <summary>Adds a basket with one line per catalog item and returns it with its generated ids.</summary>
+    public async Task<Basket> SeedBasketAsync(string buyerId, params (int CatalogItemId, decimal UnitPrice, int Quantity)[] lines)
+    {
+        await using var context = CreateContext();
+        var basket = new Basket(buyerId);
+        foreach (var line in lines)
+        {
+            basket.AddItem(line.CatalogItemId, line.UnitPrice, line.Quantity);
+        }
+        context.Baskets.Add(basket);
+        await context.SaveChangesAsync();
+        return basket;
     }
 
     public void Dispose()

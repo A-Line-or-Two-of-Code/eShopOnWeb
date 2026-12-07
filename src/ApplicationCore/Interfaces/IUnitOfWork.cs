@@ -1,0 +1,16 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Microsoft.eShopWeb.ApplicationCore.Interfaces;
+
+public interface IUnitOfWork
+{
+    /// <summary>
+    /// Runs <paramref name="work"/> so that every save it makes commits together, or none does.
+    /// Throws <see cref="Exceptions.ConcurrencyConflictException"/> when a save finds that a row
+    /// it updates or deletes no longer exists.
+    /// </summary>
+    Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default);
+}
