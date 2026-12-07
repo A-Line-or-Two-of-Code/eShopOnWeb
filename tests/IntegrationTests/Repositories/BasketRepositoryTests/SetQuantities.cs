@@ -29,7 +29,7 @@ public class SetQuantities
     public async Task RemoveEmptyQuantities()
     {
         var basket = BasketBuilder.WithOneBasketItem();
-        var basketService = new BasketService(_basketRepository, null);
+        var basketService = new BasketService(_basketRepository, null, new EfUnitOfWork(_catalogContext, null));
         await _basketRepository.AddAsync(basket);
         _catalogContext.SaveChanges();
 

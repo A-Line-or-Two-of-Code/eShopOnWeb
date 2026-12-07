@@ -1,8 +1,11 @@
 #nullable enable
 
+using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.ApplicationCore.Services;
@@ -20,6 +23,7 @@ public class TransferBasketTransactionTests
 {
     private const string AnonymousBuyerId = "6a0e7c1e-3d0b-4c43-9a59-2f1f8f2d7b11";
     private const string UserBuyerId = "transfer-user@microsoft.com";
+    private static readonly TimeSpan TransferSignalTimeout = TimeSpan.FromSeconds(20);
 
     [Fact]
     public async Task TransferWithFailedAnonymousBasketDeleteKeepsBothBasketsAsTheyWere()
@@ -140,8 +144,87 @@ public class TransferBasketTransactionTests
         Assert.Null(await LoadTransferBasketAsync(verifyContext, AnonymousBuyerId));
     }
 
+    [Fact]
+    public async Task ItemAddedWhileTransferIsHeldIsMovedKeptOrRejected()
+    {
+        using var database = new SqliteCheckoutDatabase();
+        var mugId = database.SeedCatalogItem("Mug", 8.50m);
+        var shirtId = database.SeedCatalogItem("Shirt", 19.49m);
+        await database.SeedBasketAsync(AnonymousBuyerId, (mugId, 8.50m, 1));
+
+        var transferHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var addReachedItsWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The transfer stays held after its first save, the write that locks the anonymous basket,
+        // until the add has read the basket and started its save. A wait that times out fails the
+        // transfer, and with it the test.
+        var holdTransfer = new HoldAfterFirstTransferSaveInterceptor(() =>
+        {
+            transferHeld.TrySetResult();
+            return addReachedItsWrite.Task.WaitAsync(TransferSignalTimeout);
+        });
+
+        var transfer = Task.Run(async () =>
+        {
+            await using var context = database.CreateContext(holdTransfer);
+            await CreateTransferBasketService(context).TransferBasketAsync(AnonymousBuyerId, UserBuyerId);
+        });
+        await transferHeld.Task.WaitAsync(TransferSignalTimeout);
+        var addFailure = await Task.Run(() => TryAddItemForTransferAsync(database, shirtId,
+            new SignalOnFirstSaveInterceptor(addReachedItsWrite)));
+        await transfer;
+
+        await using var verifyContext = database.CreateContext();
+        var userBasket = await LoadExistingTransferBasketAsync(verifyContext, UserBuyerId);
+        Assert.Contains(userBasket.Items, i => i.CatalogItemId == mugId && i.Quantity == 1);
+        var shirtKept = await verifyContext.BasketItems.AnyAsync(i => i.CatalogItemId == shirtId);
+        Assert.True(shirtKept || addFailure is not null,
+            "The add reported success, but its line is in no basket.");
+    }
+
+    private static async Task<Exception?> TryAddItemForTransferAsync(SqliteCheckoutDatabase database,
+        int catalogItemId,
+        params IInterceptor[] interceptors)
+    {
+        await using var context = database.CreateContext(interceptors);
+        try
+        {
+            await CreateTransferBasketService(context).AddItemToBasket(AnonymousBuyerId, catalogItemId, 19.49m);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    /// <summary>Runs a callback once, after the first save a request completes.</summary>
+    private sealed class HoldAfterFirstTransferSaveInterceptor : SaveChangesInterceptor
+    {
+        private readonly Func<Task> _hold;
+        private bool _held;
+
+        public HoldAfterFirstTransferSaveInterceptor(Func<Task> hold)
+        {
+            _hold = hold;
+        }
+
+        public override async ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_held)
+            {
+                _held = true;
+                await _hold();
+            }
+            return result;
+        }
+    }
+
     private static BasketService CreateTransferBasketService(CatalogContext context) =>
-        new(new EfRepository<Basket>(context), new Mock<IAppLogger<BasketService>>().Object);
+        new(new EfRepository<Basket>(context),
+            new Mock<IAppLogger<BasketService>>().Object,
+            new EfUnitOfWork(context, new Mock<IAppLogger<EfUnitOfWork>>().Object));
 
     private static Task<Basket?> LoadTransferBasketAsync(CatalogContext context, string buyerId) =>
         context.Baskets.Include(b => b.Items).SingleOrDefaultAsync(b => b.BuyerId == buyerId);

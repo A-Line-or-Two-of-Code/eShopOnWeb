@@ -160,7 +160,8 @@ public class CheckoutConcurrencyTests
     private static async Task<Exception?> TryAddItemAsync(SqliteCheckoutDatabase database, int catalogItemId, params Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
     {
         await using var context = database.CreateContext(interceptors);
-        var basketService = new BasketService(new EfRepository<Basket>(context), new Mock<IAppLogger<BasketService>>().Object);
+        var basketService = new BasketService(new EfRepository<Basket>(context), new Mock<IAppLogger<BasketService>>().Object,
+            new EfUnitOfWork(context, new Mock<IAppLogger<EfUnitOfWork>>().Object));
         try
         {
             await basketService.AddItemToBasket(BuyerId, catalogItemId, 19.49m);
