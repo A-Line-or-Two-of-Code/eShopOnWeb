@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -8,24 +9,130 @@ namespace Microsoft.eShopWeb.Infrastructure.Identity;
 
 public class AppIdentityDbContextSeed
 {
-    public static async Task SeedAsync(AppIdentityDbContext identityDbContext, UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager)
-    {
+    private const string AdministratorsRole = BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS;
 
+    /// <summary>
+    /// Migrates the identity database, then creates the sample accounts in Development, or removes their published
+    /// password everywhere else, then provisions the privately configured administrator when there is one.
+    /// Throws when any Identity operation fails.
+    /// </summary>
+    public static async Task SeedAsync(
+        AppIdentityDbContext identityDbContext,
+        UserManager<ApplicationUser> userManager,
+        RoleManager<IdentityRole> roleManager,
+        string environmentName,
+        AdministratorProvisioning? administrator)
+    {
+        // Deployments need the schema even though they get no sample accounts, so this runs in every environment.
         if (identityDbContext.Database.IsSqlServer())
         {
             identityDbContext.Database.Migrate();
         }
 
-        await roleManager.CreateAsync(new IdentityRole(BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS));
+        await EnsureAdministratorsRoleAsync(roleManager);
 
-        var defaultUser = new ApplicationUser { UserName = "demouser@microsoft.com", Email = "demouser@microsoft.com" };
-        await userManager.CreateAsync(defaultUser, AuthorizationConstants.DEFAULT_PASSWORD);
+        if (SampleSecrets.AreAllowedIn(environmentName))
+        {
+            await CreateSampleAccountsAsync(userManager);
+        }
+        else
+        {
+            await DisableSampleCredentialsAsync(userManager);
+        }
 
-        string adminUserName = "admin@microsoft.com";
-        var adminUser = new ApplicationUser { UserName = adminUserName, Email = adminUserName };
-        await userManager.CreateAsync(adminUser, AuthorizationConstants.DEFAULT_PASSWORD);
-        adminUser = await userManager.FindByNameAsync(adminUserName)
-            ?? throw new InvalidOperationException($"The seeded user '{adminUserName}' could not be loaded.");
-        await userManager.AddToRoleAsync(adminUser, BlazorShared.Authorization.Constants.Roles.ADMINISTRATORS);
+        if (administrator is not null)
+        {
+            await ProvisionAdministratorAsync(userManager, administrator);
+        }
+    }
+
+    private static async Task EnsureAdministratorsRoleAsync(RoleManager<IdentityRole> roleManager)
+    {
+        if (!await roleManager.RoleExistsAsync(AdministratorsRole))
+        {
+            EnsureSucceeded(await roleManager.CreateAsync(new IdentityRole(AdministratorsRole)),
+                $"create the '{AdministratorsRole}' role");
+        }
+    }
+
+    private static async Task CreateSampleAccountsAsync(UserManager<ApplicationUser> userManager)
+    {
+        foreach (var userName in SampleAccounts.UserNames)
+        {
+            if (await userManager.FindByNameAsync(userName) is null)
+            {
+                var user = new ApplicationUser { UserName = userName, Email = userName };
+                EnsureSucceeded(await userManager.CreateAsync(user, AuthorizationConstants.DEFAULT_PASSWORD),
+                    $"create the sample user '{userName}'");
+            }
+        }
+
+        var adminUser = await userManager.FindByNameAsync(SampleAccounts.AdminUserName)
+            ?? throw new InvalidOperationException($"The seeded user '{SampleAccounts.AdminUserName}' could not be loaded.");
+        await EnsureInAdministratorsRoleAsync(userManager, adminUser);
+    }
+
+    // Removing the password stops password sign-in and changes the security stamp, which ends sessions and
+    // tokens issued with the published password. A password an operator already changed does not match, so it stays.
+    private static async Task DisableSampleCredentialsAsync(UserManager<ApplicationUser> userManager)
+    {
+        foreach (var userName in SampleAccounts.UserNames)
+        {
+            var user = await userManager.FindByNameAsync(userName);
+            if (user is not null && await userManager.CheckPasswordAsync(user, AuthorizationConstants.DEFAULT_PASSWORD))
+            {
+                EnsureSucceeded(await userManager.RemovePasswordAsync(user),
+                    $"remove the published password from '{userName}'");
+            }
+        }
+    }
+
+    private static async Task ProvisionAdministratorAsync(
+        UserManager<ApplicationUser> userManager, AdministratorProvisioning administrator)
+    {
+        var user = await userManager.FindByNameAsync(administrator.Email);
+        if (user is null)
+        {
+            user = new ApplicationUser { UserName = administrator.Email, Email = administrator.Email };
+            EnsureSucceeded(await userManager.CreateAsync(user, administrator.Password),
+                $"create the administrator configured in '{AdministratorProvisioning.EmailKey}'");
+            await EnsureInAdministratorsRoleAsync(userManager, user);
+            return;
+        }
+
+        // An existing administrator keeps the password it has now, so a restart never undoes an operator's change.
+        if (await userManager.IsInRoleAsync(user, AdministratorsRole))
+        {
+            return;
+        }
+
+        // Anyone can register an account, so an existing one is promoted only when the private password proves
+        // the operator controls it.
+        if (!await userManager.CheckPasswordAsync(user, administrator.Password))
+        {
+            throw new InvalidOperationException(
+                $"The user named in '{AdministratorProvisioning.EmailKey}' already exists and " +
+                $"'{AdministratorProvisioning.PasswordKey}' does not sign in to it, so it was not made an administrator.");
+        }
+
+        await EnsureInAdministratorsRoleAsync(userManager, user);
+    }
+
+    private static async Task EnsureInAdministratorsRoleAsync(UserManager<ApplicationUser> userManager, ApplicationUser user)
+    {
+        if (!await userManager.IsInRoleAsync(user, AdministratorsRole))
+        {
+            EnsureSucceeded(await userManager.AddToRoleAsync(user, AdministratorsRole),
+                $"add a user to the '{AdministratorsRole}' role");
+        }
+    }
+
+    private static void EnsureSucceeded(IdentityResult result, string action)
+    {
+        if (!result.Succeeded)
+        {
+            var codes = string.Join(", ", result.Errors.Select(error => error.Code));
+            throw new InvalidOperationException($"Could not {action}: {codes}.");
+        }
     }
 }
