@@ -2,6 +2,7 @@
 
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -82,6 +83,48 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         Assert.Equal(0, await readManager.CountRecoveryCodesAsync(saved));
     }
 
+    [Fact]
+    public async Task RejectedSetupWithoutKeyMakesNoSecondSave()
+    {
+        await CreateUserWithoutKeyAsync();
+        await RejectUserTokenWritesInDatabaseAsync();
+
+        var saveAttempts = new SaveAttemptCountingInterceptor();
+        using var context = CreateContext(saveAttempts);
+        var controller = CreateController(CreateUserManager(new ApplicationUserStore(context)), UserId);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.EnableAuthenticator(new EnableAuthenticatorViewModel { Code = "123456" }));
+
+        Assert.Equal(1, saveAttempts.Count);
+        Assert.False(controller.TempData.ContainsKey(RecoveryCodesTempDataKey));
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
+        var saved = await readManager.FindByIdAsync(UserId);
+        Assert.NotNull(saved);
+        Assert.False(saved.TwoFactorEnabled);
+        Assert.Null(await readManager.GetAuthenticatorKeyAsync(saved));
+        Assert.Equal(0, await readManager.CountRecoveryCodesAsync(saved));
+    }
+
+    [Fact]
+    public async Task RejectedKeyCreationOnSetupPageShowsNoUnsavedKey()
+    {
+        await CreateUserWithoutKeyAsync();
+        await RejectUserTokenWritesInDatabaseAsync();
+
+        using var context = CreateContext();
+        var controller = CreateController(CreateUserManager(new ApplicationUserStore(context)), UserId);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.EnableAuthenticator());
+
+        using var readContext = CreateContext();
+        using var readManager = CreateUserManager(new ApplicationUserStore(readContext));
+        var saved = await readManager.FindByIdAsync(UserId);
+        Assert.NotNull(saved);
+        Assert.Null(await readManager.GetAuthenticatorKeyAsync(saved));
+    }
+
     private AppIdentityDbContext CreateContext(params IInterceptor[] interceptors) =>
         new(new DbContextOptionsBuilder<AppIdentityDbContext>()
             .UseSqlite(_connection)
@@ -95,6 +138,40 @@ public sealed class EnableAuthenticatorEfStoreTests : IDisposable
         var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
         Assert.True((await userManager.CreateAsync(user)).Succeeded);
         Assert.True((await userManager.ResetAuthenticatorKeyAsync(user)).Succeeded);
+    }
+
+    private async Task CreateUserWithoutKeyAsync()
+    {
+        using var context = CreateContext();
+        using var userManager = CreateUserManager(new ApplicationUserStore(context));
+        var user = new ApplicationUser { Id = UserId, UserName = Email, Email = Email };
+        Assert.True((await userManager.CreateAsync(user)).Succeeded);
+    }
+
+    // Makes SQLite abort every write to a user token, a rejection ApplicationUserStore reports as a
+    // failed result. Added after seeding so the account itself can be created.
+    private async Task RejectUserTokenWritesInDatabaseAsync()
+    {
+        using var context = CreateContext();
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectSetupTokenInsert BEFORE INSERT ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
+        await context.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER RejectSetupTokenUpdate BEFORE UPDATE ON AspNetUserTokens BEGIN SELECT RAISE(ABORT, 'write rejected'); END;");
+    }
+
+    // Counts the saves a request attempts, whether or not the database accepts them.
+    private sealed class SaveAttemptCountingInterceptor : SaveChangesInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return ValueTask.FromResult(result);
+        }
     }
 
     private async Task<string?> ReadSecurityStampAsync()

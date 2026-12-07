@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
 using Microsoft.eShopWeb.Infrastructure.Identity;
 using Microsoft.eShopWeb.Web.Services;
@@ -446,7 +445,9 @@ public class ManageController : Controller
             user.SecurityStamp = previousSecurityStamp;
             _logger.LogWarning("Saving 2FA recovery codes failed for user with ID {UserId}; two-factor setting left unchanged.", user.Id);
             ModelState.AddModelError(string.Empty, "Recovery codes could not be saved. Please try again.");
-            await LoadSharedKeyAndQrCodeUriAsync(user, model);
+            // The rejected codes are still pending on the store, so this path must not save again:
+            // a key reset here would store them while the user is told they were not saved.
+            await LoadStoredSharedKeyAndQrCodeUriAsync(user, model);
             return View(model);
         }
 
@@ -479,27 +480,16 @@ public class ManageController : Controller
         var previousSecurityStamp = user.SecurityStamp;
         user.TwoFactorEnabled = false;
 
-        bool saved;
-        string failureKind = "failed result";
-        try
-        {
-            saved = (await _userManager.ResetAuthenticatorKeyAsync(user)).Succeeded;
-        }
-        catch (DbUpdateException exception)
-        {
-            // The Identity store turns only concurrency conflicts into a failed result; other rejected
-            // writes throw. A relational save runs in one transaction, so nothing was stored.
-            failureKind = exception.GetType().Name;
-            saved = false;
-        }
-
-        if (!saved)
+        var result = await _userManager.ResetAuthenticatorKeyAsync(user);
+        if (!result.Succeeded)
         {
             // The new key stays pending in the store and cannot be withdrawn through UserManager, so this
             // path must make no further save in the request; the request scope discards the pending key.
             user.TwoFactorEnabled = wasTwoFactorEnabled;
             user.SecurityStamp = previousSecurityStamp;
-            _logger.LogWarning("Saving the authenticator key reset failed ({FailureKind}) for user with ID {UserId}.", failureKind, user.Id);
+            // Only the error codes are logged: descriptions are user-facing text, not diagnostics.
+            var errorCodes = string.Join(", ", result.Errors.Select(error => error.Code));
+            _logger.LogWarning("Saving the authenticator key reset failed ({ErrorCodes}) for user with ID {UserId}.", errorCodes, user.Id);
             ModelState.AddModelError(string.Empty, "Your authenticator key could not be reset. Please try again.");
             return View(nameof(ResetAuthenticator));
         }
@@ -588,13 +578,29 @@ public class ManageController : Controller
         var unformattedKey = await _userManager.GetAuthenticatorKeyAsync(user);
         if (string.IsNullOrEmpty(unformattedKey))
         {
-            await _userManager.ResetAuthenticatorKeyAsync(user);
+            // A failed reset leaves its unsaved key readable through the store, so it must not be shown.
+            if (!(await _userManager.ResetAuthenticatorKeyAsync(user)).Succeeded)
+            {
+                throw new InvalidOperationException($"No authenticator key could be saved for user with ID '{user.Id}'.");
+            }
+
             unformattedKey = await _userManager.GetAuthenticatorKeyAsync(user);
         }
 
-        if (unformattedKey == null)
+        ShowSharedKey(user, model, unformattedKey);
+    }
+
+    // Shows only a key that is already stored, and never saves.
+    private async Task LoadStoredSharedKeyAndQrCodeUriAsync(ApplicationUser user, EnableAuthenticatorViewModel model)
+    {
+        ShowSharedKey(user, model, await _userManager.GetAuthenticatorKeyAsync(user));
+    }
+
+    private void ShowSharedKey(ApplicationUser user, EnableAuthenticatorViewModel model, string? unformattedKey)
+    {
+        if (string.IsNullOrEmpty(unformattedKey))
         {
-            throw new InvalidOperationException($"No authenticator key could be generated for user with ID '{user.Id}'.");
+            throw new InvalidOperationException($"No authenticator key is stored for user with ID '{user.Id}'.");
         }
 
         model.SharedKey = FormatKey(unformattedKey);
