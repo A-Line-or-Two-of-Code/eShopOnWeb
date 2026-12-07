@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.eShopWeb.ApplicationCore.Entities;
@@ -9,52 +10,80 @@ namespace Microsoft.eShopWeb.Infrastructure.Data;
 
 public class CatalogContextSeed
 {
+    private const int DefaultMaxRetries = 10;
+    private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
+
+    public static Task SeedAsync(CatalogContext catalogContext, ILogger logger) =>
+        SeedAsync(catalogContext, logger, DefaultMaxRetries, DefaultRetryDelay);
+
+    /// <summary>
+    /// Migrates and seeds the catalog, retrying transient failures such as a database that is still starting.
+    /// Throws only when the last of <paramref name="maxRetries"/> + 1 attempts fails.
+    /// </summary>
     public static async Task SeedAsync(CatalogContext catalogContext,
         ILogger logger,
-        int retry = 0)
+        int maxRetries,
+        TimeSpan retryDelay)
     {
-        var retryForAvailability = retry;
-        try
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+
+        for (var attempt = 0; ; attempt++)
         {
-            if (catalogContext.Database.IsSqlServer())
+            var seededEntities = new List<object>();
+            try
             {
-                catalogContext.Database.Migrate();
+                await SeedOnceAsync(catalogContext, seededEntities);
+                return;
             }
-
-            if (!await catalogContext.CatalogBrands.AnyAsync())
+            catch (Exception ex) when (attempt < maxRetries)
             {
-                await catalogContext.CatalogBrands.AddRangeAsync(
-                    GetPreconfiguredCatalogBrands());
+                // A failed save leaves this attempt's rows tracked as Added. Detaching only
+                // those keeps the next attempt from saving them twice, and leaves any other
+                // changes the caller is tracking in place.
+                foreach (var entity in seededEntities)
+                {
+                    catalogContext.Entry(entity).State = EntityState.Detached;
+                }
 
-                await catalogContext.SaveChangesAsync();
-            }
-
-            if (!await catalogContext.CatalogTypes.AnyAsync())
-            {
-                await catalogContext.CatalogTypes.AddRangeAsync(
-                    GetPreconfiguredCatalogTypes());
-
-                await catalogContext.SaveChangesAsync();
-            }
-
-            if (!await catalogContext.CatalogItems.AnyAsync())
-            {
-                await catalogContext.CatalogItems.AddRangeAsync(
-                    GetPreconfiguredItems());
-
-                await catalogContext.SaveChangesAsync();
+                logger.LogWarning(ex,
+                    "Seeding the catalog failed on attempt {Attempt} of {MaxAttempts}; retrying in {RetryDelay}.",
+                    attempt + 1, maxRetries + 1, retryDelay);
+                await Task.Delay(retryDelay);
             }
         }
-        catch (Exception ex)
-        {
-            if (retryForAvailability >= 10) throw;
+    }
 
-            retryForAvailability++;
-            
-            logger.LogError(ex.Message);
-            await SeedAsync(catalogContext, logger, retryForAvailability);
-            throw;
+    private static async Task SeedOnceAsync(CatalogContext catalogContext, List<object> seededEntities)
+    {
+        if (catalogContext.Database.IsSqlServer())
+        {
+            catalogContext.Database.Migrate();
         }
+
+        if (!await catalogContext.CatalogBrands.AnyAsync())
+        {
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredCatalogBrands(), seededEntities);
+        }
+
+        if (!await catalogContext.CatalogTypes.AnyAsync())
+        {
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredCatalogTypes(), seededEntities);
+        }
+
+        if (!await catalogContext.CatalogItems.AnyAsync())
+        {
+            await AddAndSaveAsync(catalogContext, GetPreconfiguredItems(), seededEntities);
+        }
+    }
+
+    private static async Task AddAndSaveAsync<TEntity>(CatalogContext catalogContext,
+        IEnumerable<TEntity> entities,
+        List<object> seededEntities) where TEntity : class
+    {
+        var batch = entities.ToList();
+        seededEntities.AddRange(batch);
+        await catalogContext.Set<TEntity>().AddRangeAsync(batch);
+        await catalogContext.SaveChangesAsync();
     }
 
     static IEnumerable<CatalogBrand> GetPreconfiguredCatalogBrands()

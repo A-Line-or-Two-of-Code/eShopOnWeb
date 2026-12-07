@@ -98,6 +98,8 @@ You can also run the samples in Docker (see below).
 
 ## Running the sample using Docker
 
+> **Warning:** if you already ran this stack with the earlier `mcr.microsoft.com/azure-sql-edge` image, do not run the commands below yet. The next `docker-compose up` replaces the SQL Server container and deletes its databases. Follow [Keeping your data when you update from azure-sql-edge](#keeping-your-data-when-you-update-from-azure-sql-edge) first.
+
 You can run the Web sample by running these commands from the root folder (where the .sln file is located):
 
 ```
@@ -110,7 +112,64 @@ docker-compose up
 
 You should be able to make requests to localhost:5106 for the Web project, and localhost:5200 for the Public API project once these commands complete. Inside their containers both apps listen on port 8080 and run as the image's non-root `app` user. If you have any problems, especially with login, try from a new guest or incognito browser instance.
 
+Compose reads both `docker-compose.yml` and `docker-compose.override.yml`, and the stack needs both. The first file sets the start order, and the second sets the environment, the ports and the signing key.
+
+The stack starts in this order:
+
+- The `sqlserver` service runs the `mcr.microsoft.com/mssql/server:2022-latest` image. Its health check logs in with `sqlcmd` and runs `SELECT 1`. An open port is not enough, because SQL Server opens the port before it accepts logins. The first start can take a minute or more.
+- Web and the Public API start only after that health check passes. If SQL Server never becomes healthy, Compose reports that the dependency failed and does not start them.
+- Web applies the database migrations and seeds the sample catalog and users. The Public API does not migrate or seed. It sets `DatabaseSeeding__Mode=WaitForSeedThenServe` and checks the database until the migrations are applied, the catalog has items, the demo user exists, and the sample administrator has its role. After each check that fails, it waits 5 seconds before the next one, and it serves requests only once a check succeeds. If the database is still not ready after 60 checks, it logs an error and exits. This way the two apps never run the first migration at the same time.
+
+That SQL Server image is published for amd64 only. `docker-compose.yml` sets `platform: linux/amd64` for it, so on Apple Silicon and other arm64 machines Docker must be able to emulate amd64. Docker Desktop can do this, and it runs slower.
+
+Web still answers on its port after a seeding failure, so an open port does not prove the stack works. To check the stack, open the catalog at localhost:5106 and sign in, and request localhost:5200/api/catalog-items from the Public API. Also check that the Web logs do not contain `An error occurred seeding the DB.`, and that the Public API container is still running.
+
 You can also run the applications by using the instructions located in their `Dockerfile` file in the root of each project. Again, run these commands from the root of the solution (where the .sln file is located). Set `ESHOP_JWT_SIGNING_KEY` with the `export` command above first, in the same shell, so both containers get the same key.
+
+### Keeping your data when you update from azure-sql-edge
+
+The databases live inside the `sqlserver` container, because Compose mounts no volume for them. This version changes that service's image, so the next `docker-compose up` removes the old container and its databases. The new container starts empty, and Web seeds the sample data again. Catalog changes, orders and accounts you made are lost unless you back them up first.
+
+These steps have not been tested against a running container. Stop at the first step that fails, and do not run `docker-compose up` with the new version until every step before it has succeeded.
+
+1. With the old version still checked out and its stack running, save a copy of the whole old container as an image. You can start that image again if anything below goes wrong.
+
+    ```
+    old="$(docker compose ps -q sqlserver)"
+    docker commit "$old" eshop-sqlserver-before-upgrade
+    ```
+
+2. Back up the two application databases, check that the backups can be read, and copy them out. This runs `sqlcmd` from the new SQL Server image as a client on the old stack's network, because the old image has no client tools on arm64.
+
+    ```
+    net="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$old")"
+      --entrypoint /opt/mssql-tools18/bin/sqlcmd mcr.microsoft.com/mssql/server:2022-latest -C -S sqlserver -U sa -b -Q "$1"; }
+    for db in CatalogDb Identity; do
+      sql "BACKUP DATABASE [Microsoft.eShopOnWeb.$db] TO DISK = N'/var/opt/mssql/data/$db.bak' WITH INIT" &&
+      sql "RESTORE VERIFYONLY FROM DISK = N'/var/opt/mssql/data/$db.bak'" &&
+      docker cp "$old:/var/opt/mssql/data/$db.bak" "./$db.bak" || { echo "Backup of $db failed. Stop here."; break; }
+    done
+    ```
+
+3. Update to this version. Start only SQL Server, so Web does not seed the empty databases, and restore the two backups into it. Only the application databases are restored; the new server keeps its own system databases.
+
+    ```
+    docker compose up -d --wait sqlserver
+    for db in CatalogDb Identity; do
+      docker cp "./$db.bak" "$(docker compose ps -q sqlserver):/tmp/$db.bak"
+      docker compose exec -T sqlserver sh -c "SQLCMDPASSWORD=\"\$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b \
+        -Q \"RESTORE DATABASE [Microsoft.eShopOnWeb.$db] FROM DISK = N'/tmp/$db.bak' WITH REPLACE\""
+    done
+    ```
+
+4. Check that your rows came back, then start the rest of the stack.
+
+    ```
+      -Q "SELECT COUNT(*) FROM [Microsoft.eShopOnWeb.CatalogDb].dbo.Catalog; SELECT COUNT(*) FROM [Microsoft.eShopOnWeb.Identity].dbo.AspNetUsers"'
+    docker-compose up
+    ```
+
+If a step fails, start the saved image with `docker run -d -p 1433:1433 eshop-sqlserver-before-upgrade` to reach your old data again. Keep the image and the `.bak` files until the updated stack shows your data.
 
 ## The JWT signing key
 
