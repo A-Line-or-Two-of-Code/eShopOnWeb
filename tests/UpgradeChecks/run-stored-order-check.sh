@@ -2,7 +2,8 @@
 # Checks that orders saved by the .NET 6 app read back intact through the .NET 10 app on SQL Server.
 #
 # The .NET 6 writer (tests/UpgradeChecks/StoredOrderWriter.Net6) creates a database of its own,
-# applies the migrations, saves orders with distinct products and records them in a manifest.
+# applies the migrations, saves orders with distinct products, one of them with no picture,
+# and records them in a manifest.
 # The .NET 10 reader test (StoredOrderUpgradeCheck in tests/IntegrationTests) then loads those
 # orders and compares every line with the manifest.
 #

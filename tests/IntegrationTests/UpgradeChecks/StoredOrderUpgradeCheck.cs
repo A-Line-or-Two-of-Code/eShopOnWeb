@@ -41,6 +41,11 @@ public class StoredOrderUpgradeCheck
         var wrongRuntime = StoredOrderUpgradeCheckSettings.DescribeWrongRuntime(manifest.WriterRuntime);
         Assert.True(wrongRuntime is null, wrongRuntime);
 
+        // The line-by-line comparison only checks the lines the writer recorded, so it cannot
+        // notice a writer that stopped saving the line with no picture.
+        var missingNullPictureLine = StoredOrderComparison.DescribeMissingNullPictureLine(manifest.Orders);
+        Assert.True(missingNullPictureLine is null, missingNullPictureLine);
+
         var options = new DbContextOptionsBuilder<CatalogContext>()
             .UseSqlServer(connectionString)
             .Options;
