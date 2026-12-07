@@ -91,6 +91,14 @@ public class CheckoutModel : PageModel
                 BasketModel.Id, basketNotFoundException.Message);
             return RedirectToPage("/Basket/Index");
         }
+        catch (ReviewedQuantitiesChangedException)
+        {
+            // The basket's lines changed after the buyer reviewed them, for example in another tab.
+            // Nothing from this checkout was saved; the buyer reviews the current basket again.
+            _logger.LogWarning("Checkout of basket {BasketId} found lines that differ from the reviewed ones; redirected to the basket page.",
+                BasketModel.Id);
+            return RedirectToPage("/Basket/Index");
+        }
         catch (TransactionsNotSupportedException transactionsNotSupportedException)
         {
             // Nothing was written. Show the basket again with the reason instead of an error page.

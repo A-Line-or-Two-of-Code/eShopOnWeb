@@ -8,7 +8,9 @@ namespace Microsoft.eShopWeb.ApplicationCore.Interfaces;
 public interface ICheckoutService
 {
     /// <summary>
-    /// Applies the posted quantities to the basket, places an order for it and removes the basket.
+    /// Places an order for the basket and removes it, provided the posted line ids and quantities
+    /// are exactly the basket's lines once checkout has locked it. Otherwise nothing is saved and
+    /// <see cref="Exceptions.ReviewedQuantitiesChangedException"/> is thrown.
     /// </summary>
     Task CheckoutAsync(int basketId,
         Dictionary<string, int> quantities,

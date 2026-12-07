@@ -7,6 +7,7 @@ using Microsoft.eShopWeb.ApplicationCore.Entities.BasketAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Entities.OrderAggregate;
 using Microsoft.eShopWeb.ApplicationCore.Exceptions;
 using Microsoft.eShopWeb.ApplicationCore.Interfaces;
+using Microsoft.eShopWeb.ApplicationCore.Specifications;
 
 namespace Microsoft.eShopWeb.ApplicationCore.Services;
 
@@ -56,10 +57,11 @@ public class CheckoutService : ICheckoutService
 
     /// <summary>
     /// The basket row is written before its lines are read. That write locks the row until
-    /// commit, and every basket edit also writes that row, so the quantities and the order come
-    /// from the lines as they stand once no other request can change them. An edit made after
-    /// the lock waits until checkout commits, then either fails or lands in a new basket,
-    /// instead of being deleted with this one.
+    /// commit, and every basket edit also writes that row, so the comparison with the reviewed
+    /// lines and the order both use the lines as they stand once no other request can change
+    /// them. An edit made after the lock waits until checkout commits, then either fails or lands
+    /// in a new basket, instead of being deleted with this one. When the locked lines differ from
+    /// the reviewed ones, the throw rolls back the lock write and nothing else has been written.
     /// </summary>
     private async Task<EmptyBasketOnCheckoutException?> PlaceOrderAsync(int basketId,
         Dictionary<string, int> quantities,
@@ -70,6 +72,16 @@ public class CheckoutService : ICheckoutService
             ?? throw new BasketNotFoundException(basketId);
         await _basketRepository.UpdateAsync(basket, cancellationToken);
 
+        var lockedBasket = await _basketRepository.FirstOrDefaultAsync(
+                new BasketWithItemsSpecification(basketId), cancellationToken)
+            ?? throw new BasketNotFoundException(basketId);
+        if (lockedBasket.HasLinesOtherThan(quantities))
+        {
+            throw new ReviewedQuantitiesChangedException(basketId);
+        }
+
+        // The posted quantities now equal the stored ones; this save still removes any stored
+        // zero-quantity line, so a basket holding only such lines reports empty below.
         var quantitiesResult = await _basketService.SetQuantities(basketId, quantities);
         if (quantitiesResult.Status == ResultStatus.NotFound)
         {

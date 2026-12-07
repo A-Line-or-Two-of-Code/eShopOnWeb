@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -55,14 +54,15 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
         await AddCatalogItemToBasketAsync(client, catalogItemId: 2);
 
         var firstCheckoutPage = await client.GetStringAsync("/Basket/Checkout");
-        var firstToken = WebPageHelpers.GetRequestVerificationToken(firstCheckoutPage);
-        var firstResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(firstToken)));
+        var firstForm = BuildUnboundCheckoutForm(WebPageHelpers.GetRequestVerificationToken(firstCheckoutPage),
+            WebPageHelpers.GetCheckoutLineFields(firstCheckoutPage));
+        var firstResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(firstForm));
         Assert.Contains("/Basket/Success", firstResponse.RequestMessage!.RequestUri!.ToString());
 
         await AddCatalogItemToBasketAsync(client, catalogItemId: 3);
         var ordersBeforeRepost = CountOrdersForDemoUser();
 
-        var repostResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(firstToken)));
+        var repostResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(firstForm));
 
         Assert.Equal(BasketIndexPath, repostResponse.RequestMessage!.RequestUri!.AbsolutePath);
         Assert.Equal(ordersBeforeRepost, CountOrdersForDemoUser());
@@ -78,7 +78,8 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
         var ordersBeforePost = CountOrdersForDemoUser();
         var homePageToken = WebPageHelpers.GetRequestVerificationToken(await client.GetStringAsync("/"));
 
-        var response = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(homePageToken)));
+        var handBuiltLine = new List<KeyValuePair<string, string>> { new("Items[0].Id", "2"), new("Items[0].Quantity", "1") };
+        var response = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(BuildUnboundCheckoutForm(homePageToken, handBuiltLine)));
 
         Assert.Equal(BasketIndexPath, response.RequestMessage!.RequestUri!.AbsolutePath);
         Assert.Equal(ordersBeforePost, CountOrdersForDemoUser());
@@ -86,12 +87,35 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
     }
 
     /// <summary>A checkout post built by hand, with no basket field, as older clients sent it.</summary>
-    private static List<KeyValuePair<string, string>> BuildUnboundCheckoutForm(string token) =>
+    private static List<KeyValuePair<string, string>> BuildUnboundCheckoutForm(string token,
+        IEnumerable<KeyValuePair<string, string>> lineFields) =>
     [
-        new("Items[0].Id", "2"),
-        new("Items[0].Quantity", "1"),
+        .. lineFields,
         new(WebPageHelpers.TokenTag, token)
     ];
+
+    [Fact]
+    public async Task CheckoutFormReviewedBeforeAnotherTabRaisedAQuantityGoesBackToReviewAndKeepsTheRaise()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = true });
+        await SignInAsync(client);
+        await AddCatalogItemToBasketAsync(client, catalogItemId: 2);
+
+        var staleCheckoutForm = await GetCheckoutFormAsync(client);
+        var raisedQuantity = RaiseDemoUserBasketQuantities();
+        var ordersBeforePost = CountOrdersForDemoUser();
+
+        var staleResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(staleCheckoutForm));
+
+        Assert.Equal(BasketIndexPath, staleResponse.RequestMessage!.RequestUri!.AbsolutePath);
+        Assert.Equal(ordersBeforePost, CountOrdersForDemoUser());
+        Assert.All(GetDemoUserBasketQuantities(), quantity => Assert.Equal(raisedQuantity, quantity));
+
+        var reviewedResponse = await client.PostAsync("/basket/checkout", new FormUrlEncodedContent(await GetCheckoutFormAsync(client)));
+
+        Assert.Contains("/Basket/Success", reviewedResponse.RequestMessage!.RequestUri!.ToString());
+        Assert.Equal(ordersBeforePost + 1, CountOrdersForDemoUser());
+    }
 
     [Fact]
     public async Task CheckoutOfABasketAlreadyCheckedOutRedirectsToTheBasketPage()
@@ -143,9 +167,7 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
     private static async Task<List<KeyValuePair<string, string>>> GetCheckoutFormAsync(HttpClient client)
     {
         var checkoutPage = await client.GetStringAsync("/Basket/Checkout");
-        var fields = Regex.Matches(checkoutPage, @"<input type=""hidden"" name=""(Items\[\d+\]\.(?:Id|Quantity))"" value=""(\d+)""")
-            .Select(match => new KeyValuePair<string, string>(match.Groups[1].Value, match.Groups[2].Value))
-            .ToList();
+        var fields = WebPageHelpers.GetCheckoutLineFields(checkoutPage);
         Assert.NotEmpty(fields);
         fields.Add(new(WebPageHelpers.TokenTag, WebPageHelpers.GetRequestVerificationToken(checkoutPage)));
         return fields;
@@ -156,6 +178,39 @@ public class CheckoutConflictTest : IClassFixture<TestApplication>
         using var scope = _factory.Services.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<CatalogContext>();
         return context.Orders.Count(order => order.BuyerId == DemoUserEmail);
+    }
+
+    /// <summary>
+    /// Sets every line of the demo user's basket to one quantity above the largest stored one,
+    /// as another tab editing the basket would, and returns that quantity.
+    /// </summary>
+    private int RaiseDemoUserBasketQuantities()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<CatalogContext>();
+        var lines = context.Baskets
+            .Include(basket => basket.Items)
+            .Where(basket => basket.BuyerId == DemoUserEmail)
+            .SelectMany(basket => basket.Items)
+            .ToList();
+        var raisedQuantity = lines.Max(line => line.Quantity) + 1;
+        foreach (var line in lines)
+        {
+            line.SetQuantity(raisedQuantity);
+        }
+        context.SaveChanges();
+        return raisedQuantity;
+    }
+
+    private List<int> GetDemoUserBasketQuantities()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<CatalogContext>();
+        return context.Baskets
+            .Include(basket => basket.Items)
+            .Where(basket => basket.BuyerId == DemoUserEmail)
+            .SelectMany(basket => basket.Items.Select(item => item.Quantity))
+            .ToList();
     }
 
     private List<int> GetDemoUserBasketCatalogItemIds()

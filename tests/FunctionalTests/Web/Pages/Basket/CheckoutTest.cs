@@ -52,12 +52,10 @@ public class CheckoutTest : IClassFixture<TestApplication>
         var loginStringResponse = await loginPostResponse.Content.ReadAsStringAsync();
 
         //Basket checkout (Pay now)
-        var checkOutKeyValues = new List<KeyValuePair<string, string>>
-        {
-            new KeyValuePair<string, string>("Items[0].Id", "2"),
-            new KeyValuePair<string, string>("Items[0].Quantity", "1"),
-            new KeyValuePair<string, string>(WebPageHelpers.TokenTag, WebPageHelpers.GetRequestVerificationToken(loginStringResponse))
-        };
+        // The login redirects to the checkout page, whose hidden fields carry the reviewed lines.
+        var checkOutKeyValues = WebPageHelpers.GetCheckoutLineFields(loginStringResponse);
+        Assert.NotEmpty(checkOutKeyValues);
+        checkOutKeyValues.Add(new KeyValuePair<string, string>(WebPageHelpers.TokenTag, WebPageHelpers.GetRequestVerificationToken(loginStringResponse)));
         var checkOutContent = new FormUrlEncodedContent(checkOutKeyValues);     
         var checkOutResponse = await Client.PostAsync("/basket/checkout", checkOutContent);
         var stringCheckOutResponse = await checkOutResponse.Content.ReadAsStringAsync();

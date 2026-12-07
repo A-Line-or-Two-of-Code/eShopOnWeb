@@ -27,14 +27,13 @@ public class CheckoutFailureRecoveryTests
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
         var shirtId = database.SeedCatalogItem("Shirt", 19.49m);
         var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1), (shirtId, 19.49m, 2));
-        var shirtLineId = basket.Items.Single(i => i.CatalogItemId == shirtId).Id;
-        var removeShirt = new Dictionary<string, int> { [shirtLineId.ToString()] = 0 };
+        var reviewedLines = basket.Items.ToDictionary(i => i.Id.ToString(), i => i.Quantity);
 
         await using (var failingContext = database.CreateContext(new FailBasketDeleteInterceptor()))
         {
             var checkoutService = database.CreateCheckoutService(failingContext);
             await Assert.ThrowsAsync<InjectedCheckoutFailureException>(
-                () => checkoutService.CheckoutAsync(basket.Id, removeShirt, ShipToAddress));
+                () => checkoutService.CheckoutAsync(basket.Id, reviewedLines, ShipToAddress));
         }
 
         await using (var afterFailureContext = database.CreateContext())
@@ -48,13 +47,14 @@ public class CheckoutFailureRecoveryTests
 
         await using (var retryContext = database.CreateContext())
         {
-            await database.CreateCheckoutService(retryContext).CheckoutAsync(basket.Id, removeShirt, ShipToAddress);
+            await database.CreateCheckoutService(retryContext).CheckoutAsync(basket.Id, reviewedLines, ShipToAddress);
         }
 
         await using var verifyContext = database.CreateContext();
         var order = await verifyContext.Orders.Include(o => o.OrderItems).SingleAsync();
-        var orderedLine = Assert.Single(order.OrderItems);
-        Assert.Equal(mugId, orderedLine.ItemOrdered.CatalogItemId);
+        Assert.Equal(2, order.OrderItems.Count);
+        Assert.Equal(1, order.OrderItems.Single(i => i.ItemOrdered.CatalogItemId == mugId).Units);
+        Assert.Equal(2, order.OrderItems.Single(i => i.ItemOrdered.CatalogItemId == shirtId).Units);
         Assert.False(await verifyContext.Baskets.AnyAsync());
     }
 
@@ -64,18 +64,18 @@ public class CheckoutFailureRecoveryTests
         using var database = new SqliteCheckoutDatabase();
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
         var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 1));
-        var noChanges = new Dictionary<string, int>();
+        var reviewedLines = new Dictionary<string, int> { [basket.Items.Single().Id.ToString()] = 1 };
 
         await using (var firstContext = database.CreateContext())
         {
-            await database.CreateCheckoutService(firstContext).CheckoutAsync(basket.Id, noChanges, ShipToAddress);
+            await database.CreateCheckoutService(firstContext).CheckoutAsync(basket.Id, reviewedLines, ShipToAddress);
         }
 
         await using (var repeatContext = database.CreateContext())
         {
             var checkoutService = database.CreateCheckoutService(repeatContext);
             await Assert.ThrowsAsync<BasketNotFoundException>(
-                () => checkoutService.CheckoutAsync(basket.Id, noChanges, ShipToAddress));
+                () => checkoutService.CheckoutAsync(basket.Id, reviewedLines, ShipToAddress));
         }
 
         await using var verifyContext = database.CreateContext();
@@ -83,7 +83,7 @@ public class CheckoutFailureRecoveryTests
     }
 
     [Fact]
-    public async Task CheckoutWithEveryLineAtZeroKeepsQuantityChangeAndReportsEmptyBasket()
+    public async Task CheckoutPostingZeroForAStoredQuantityKeepsTheQuantityAndPlacesNoOrder()
     {
         using var database = new SqliteCheckoutDatabase();
         var mugId = database.SeedCatalogItem("Mug", 8.50m);
@@ -93,8 +93,29 @@ public class CheckoutFailureRecoveryTests
         await using (var requestContext = database.CreateContext())
         {
             var checkoutService = database.CreateCheckoutService(requestContext);
-            await Assert.ThrowsAsync<EmptyBasketOnCheckoutException>(
+            await Assert.ThrowsAsync<ReviewedQuantitiesChangedException>(
                 () => checkoutService.CheckoutAsync(basket.Id, removeEverything, ShipToAddress));
+        }
+
+        await using var verifyContext = database.CreateContext();
+        Assert.False(await verifyContext.Orders.AnyAsync());
+        var storedBasket = await verifyContext.Baskets.Include(b => b.Items).SingleAsync(b => b.Id == basket.Id);
+        Assert.Equal(3, Assert.Single(storedBasket.Items).Quantity);
+    }
+
+    [Fact]
+    public async Task CheckoutOfABasketHoldingOnlyAZeroQuantityLineRemovesItAndReportsEmptyBasket()
+    {
+        using var database = new SqliteCheckoutDatabase();
+        var mugId = database.SeedCatalogItem("Mug", 8.50m);
+        var basket = await database.SeedBasketAsync(BuyerId, (mugId, 8.50m, 0));
+        var reviewedLines = new Dictionary<string, int> { [basket.Items.Single().Id.ToString()] = 0 };
+
+        await using (var requestContext = database.CreateContext())
+        {
+            var checkoutService = database.CreateCheckoutService(requestContext);
+            await Assert.ThrowsAsync<EmptyBasketOnCheckoutException>(
+                () => checkoutService.CheckoutAsync(basket.Id, reviewedLines, ShipToAddress));
         }
 
         await using var verifyContext = database.CreateContext();
